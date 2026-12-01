@@ -1,5 +1,7 @@
 # TweetAPI MCP
 
+[![tweetapi/tweetapi-mcp MCP server](https://glama.ai/mcp/servers/tweetapi/tweetapi-mcp/badges/score.svg)](https://glama.ai/mcp/servers/tweetapi/tweetapi-mcp)
+
 MCP server for [TweetAPI](https://tweetapi.com), a third-party Twitter data API. It lets AI agents
 read public Twitter data (search, profiles, followers, timelines, lists, communities, Spaces and
 trends) and look up TweetAPI's own docs.
