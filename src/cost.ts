@@ -5,7 +5,7 @@
 export const PRICING_SOURCE_URL = "https://tweetapi.com/pricing.json";
 export const USAGE_DOCS_URL = "https://tweetapi.com/docs/account/usage";
 
-// Mirrors pricing.json `billing` and `endpointCosts` (checked 2026-10-28). The pricing test
+// Mirrors pricing.json `billing` and `endpointCosts` (checked 2026-12-14). The pricing test
 // compares this against the dashboard's generated pricing.json when that checkout is present.
 export const PRICING_RULES = {
   defaultUnits: 1,
@@ -35,7 +35,7 @@ export function estimateCallCost(method: string, path: string, statusCode: numbe
     return {
       basis: "estimate",
       estimatedUnits: 0,
-      reason: "This endpoint is free. It still counts toward the per-minute request limit.",
+      reason: "This endpoint is free. It still counts toward the request rate limit.",
       source: PRICING_SOURCE_URL,
     };
   }
@@ -82,7 +82,7 @@ export function catalogCostSummary(method: string, path: string) {
     unitsPerSuccessfulCall: units,
     note:
       units === 0
-        ? "Free; counts toward the per-minute request limit."
+        ? "Free; counts toward the request rate limit."
         : "Billed per request, not per returned item. Empty results and not-found (404) results are billed; 400, 401, 403, 409, 422, 429, and 5xx results are not.",
     source: PRICING_SOURCE_URL,
   };

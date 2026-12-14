@@ -151,7 +151,7 @@ export function createTweetApiMcpServer(options: TweetApiMcpServerOptions = {}):
   const server = new McpServer(
     {
       name: "tweetapi-mcp",
-      version: "0.3.3",
+      version: "0.4.0",
     },
     {
       maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS,

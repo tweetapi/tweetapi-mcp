@@ -38,28 +38,36 @@ const USERNAME = /^[A-Za-z0-9_]{1,50}$/;
 const NUMERIC_ID = /^\d+$/;
 
 const TWEET_FIELDS_OMITTED = [
-  "author profile details other than identity and verification (use a user tool for bio and counts)",
-  "media display URL, dimensions, size variants, other video variants, duration, view stats, features, and processing details (the best video variant URL is kept)",
-  "card platform and binding details other than url, title, description, and domain",
-  "edit control, conversation control, reaction context, and community result details",
-  "promoted-post (ad) metadata (hasAIGeneratedMedia and isPaidPromotion disclosures are kept)",
+  "author profile details other than identity, verification, and parody or automated labels (use a user tool for bio and counts)",
+  "X's raw text forms: fullText, entities, display text range, and noteTweet with its isNoteTweet flag (text keeps the whole readable post)",
+  "flags that type, replyTo, quotedTweet, retweetedTweet, author, and media already give: isReply, isQuote, isRetweet, hasVideo, and retweetedBy",
+  "media display URL, dimensions, size variants, other video variants, duration, view stats, features, tagged accounts, title, description, monetizable and download flags, and processing details (the best video variant URL is kept)",
+  "card name and type, image, video, and player URLs, raw binding values, platform, and referenced accounts (url, title, description, and domain are kept)",
+  "edit control and previous counts, conversation control and reply limits, reaction context, and community result details",
+  "display type, view count state, and whether the sensitive flag can be changed",
+  "promoted-post (ad) metadata and Quick Promote eligibility (hasAIGeneratedMedia and isPaidPromotion disclosures are kept)",
   "place bounding box and geometry (place name, country, type, and url are kept)",
-  "poll alias fields and the vote state of the account TweetAPI fetched with",
-  "display text range and Community Notes pivot details (hasBirdwatchNotes is kept)",
+  "poll alias fields, raw poll values, and viewer-specific vote state",
+  "Community Notes pivot details (hasBirdwatchNotes is kept)",
   "article cover image URL (article id, title, text, and previewText are kept)",
   "posts nested deeper than one quote or repost level are reduced to id and url",
 ];
 
 const USER_FIELDS_OMITTED = [
   "banner, profile image shape, and default-profile flags",
-  "professional, business, creator, highlights, and affiliate details",
-  "profile capability flags such as translation and graduated access",
+  "profileUrl (url is kept), the bio link list, and the bio language (bio keeps expanded links)",
+  "professional, business, creator, highlights, affiliation badge, and affiliate details",
+  "profile capability flags such as translation, translator type, and graduated access",
+  "flags that depend on the viewer, such as canDm, canMediaTag, and wantRetweets",
+  "Super Follows, Premium gifting, payment, Tip Jar, and extended profile details",
+  "fast and normal follower counts and the seed post count",
+  "withheld scope and description (withheldInCountries is kept)",
 ];
 
 const LIST_FIELDS_OMITTED = [
   "banner URL, default banner media, and member facepile image URLs",
   "the uri path (url is kept)",
-  "owner profile details other than identity and verification (use a user tool for bio and counts)",
+  "owner profile details other than identity, verification, and parody or automated labels (use a user tool for bio and counts)",
 ];
 
 export function outputInfo(format: ResponseFormat, kind: CompactKind | undefined): OutputInfo {
@@ -164,9 +172,15 @@ export function compactUser(value: unknown): unknown {
     verified: bool(value, "verified"),
     isBlueVerified: bool(value, "isBlueVerified"),
     verifiedType: str(value, "verifiedType"),
+    verificationType: str(value, "verificationType"),
     isProtected: bool(value, "isProtected"),
     verifiedSince: str(value, "verifiedSince"),
     isIdentityVerified: bool(value, "isIdentityVerified"),
+    parodyLabel: str(value, "parodyLabel"),
+    isAutomated: bool(value, "isAutomated"),
+    automatedBy: str(value, "automatedBy"),
+    isUnavailable: bool(value, "isUnavailable"),
+    unavailableReason: str(value, "unavailableReason"),
     possiblySensitive: bool(value, "possiblySensitive"),
     profileInterstitialType: str(value, "profileInterstitialType"),
     pinnedTweetIds: strings(value, "pinnedTweetIds"),
@@ -188,9 +202,12 @@ function compactAuthor(value: unknown) {
     verified: bool(value, "verified"),
     isBlueVerified: bool(value, "isBlueVerified"),
     verifiedType: str(value, "verifiedType"),
+    verificationType: str(value, "verificationType"),
     isProtected: bool(value, "isProtected"),
     verifiedSince: str(value, "verifiedSince"),
     isIdentityVerified: bool(value, "isIdentityVerified"),
+    parodyLabel: str(value, "parodyLabel"),
+    isAutomated: bool(value, "isAutomated"),
   };
 }
 
@@ -336,6 +353,7 @@ export function compactTweet(value: unknown, depth = 0): unknown {
     createdAt: str(value, "createdAt"),
     lang: str(value, "lang"),
     type: str(value, "type"),
+    isPinned: bool(value, "isPinned"),
     conversationId: str(value, "conversationId"),
     author,
     replyTo,
@@ -355,6 +373,7 @@ export function compactTweet(value: unknown, depth = 0): unknown {
     card: compactCard(value.card),
     poll: compactPoll(value.poll),
     article: compactArticle(value.article),
+    quotedTweetUrl: str(value, "quotedTweetUrl"),
     quotedTweet: isRecord(value.quotedTweet) ? compactTweet(value.quotedTweet, depth + 1) : null,
     retweetedTweet: isRecord(value.retweetedTweet)
       ? compactTweet(value.retweetedTweet, depth + 1)

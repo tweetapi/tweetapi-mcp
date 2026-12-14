@@ -81,12 +81,13 @@ Without `--live`, only the docs tools are available and no API key is needed.
 **Docs** (free, no API calls): `tweetapi_docs_search`, `tweetapi_endpoint_lookup`,
 `tweetapi_docs_get_page`, `tweetapi_sdk_guidance`, `tweetapi_tool_catalog`.
 
-**Live data** (47 read-only tools):
+**Live data** (50 read-only tools):
 
-- Users: profile by username or ID, batches of up to 100, About this account, tweets, tweets and
-  replies, Photos, Videos, Highlights and Articles tabs, followers and following (profiles or IDs),
-  verified followers, subscriptions, affiliates, similar accounts, Lists and List memberships,
-  follow check.
+- Users: profile by username or ID, batches of up to 100, About this account, tweets, the profile's
+  own posts, its All view (posts and replies), its Replies, Reposts, Photos, Videos, Highlights and
+  Articles tabs, followers and following (profiles or IDs), verified followers, subscriptions,
+  affiliates, similar accounts, Lists and List memberships, follow check. Posts, the All view and
+  Highlights can be sorted by most liked.
 - Tweets: search, details with replies, metrics only, batches of up to 200 by ID, quotes, retweets,
   hidden replies, translation.
 - Lists: details, tweets, members, followers, search.
@@ -111,8 +112,12 @@ API key.
   unit estimate from the published pricing rules, not a billing record).
 - `responseFormat: "compact"` is optional on profile, post, and List-page tools. It keeps full post
   text, IDs, links, original dates, counts, and cursors, never drops items, and lists the dropped
-  fields in `output.fieldsOmitted`. The default stays `full`, which returns TweetAPI's JSON
-  unchanged.
+  fields in `output.fieldsOmitted`. It also keeps each account's verification type and its parody
+  and automated labels, and marks a pinned post. Profiles and the accounts in account results, such
+  as followers or People search, also keep whether X marks the account unavailable (for example
+  suspended); post authors and List owners do not. A field TweetAPI did not send still appears in
+  compact output, as `null` or an empty list. The default stays `full`, which returns TweetAPI's
+  JSON unchanged.
 - `tweetapi_tweet_metrics` returns its own short projection, so its `output.format` is `metrics`,
   `output.fieldsOmitted` lists what it leaves out, and `output.textTruncated` matches
   `result.tweet.textTruncated`.
@@ -125,7 +130,7 @@ API key.
 - `tweetapi_trends` takes `country` or `woeid`, not both. Sending both is rejected before any
   request is made.
 - `tweetapi_account_usage` reads the units left on the API key behind the connection. It is free and
-  counts toward the per-minute limit.
+  counts toward the request rate limit.
 - Errors carry `details.layer` (`mcp_input`, `mcp_connection`, `tweetapi_api_key`, `tweetapi_api`,
   `network`), `retryable`, `retryAfterSeconds` when TweetAPI sent `Retry-After`, and a cost
   estimate. The server never retries on its own.

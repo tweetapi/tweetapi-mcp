@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -14,6 +16,72 @@ function parseToolJson(result: { content: { type: "text"; text: string }[] }) {
   return JSON.parse(result.content[0].text) as Record<string, unknown>;
 }
 
+// Every GET or POST in https://tweetapi.com/openapi-v2.json marked x-tweetapi-safety "read-only"
+// with x-tweetapi-requires-twitter-auth false (checked 2026-12-14). A path missing here is not
+// public: it needs docs and review before any tool can use it.
+const DOCUMENTED_PUBLIC_READS = new Set([
+  "GET /tw-v2/account/usage",
+  "GET /tw-v2/community/details",
+  "GET /tw-v2/community/media",
+  "GET /tw-v2/community/members",
+  "GET /tw-v2/community/search",
+  "GET /tw-v2/community/tweets",
+  "GET /tw-v2/list/details",
+  "GET /tw-v2/list/followers",
+  "GET /tw-v2/list/members",
+  "GET /tw-v2/list/search",
+  "GET /tw-v2/list/tweets",
+  "GET /tw-v2/search",
+  "GET /tw-v2/space/by-id",
+  "GET /tw-v2/space/stream-url",
+  "GET /tw-v2/trends",
+  "GET /tw-v2/trends/locations",
+  "GET /tw-v2/tweet/details",
+  "GET /tw-v2/tweet/details-by-ids",
+  "GET /tw-v2/tweet/hidden-replies",
+  "GET /tw-v2/tweet/quotes",
+  "GET /tw-v2/tweet/retweets",
+  "POST /tw-v2/tweet/translate",
+  "GET /tw-v2/user/about-account",
+  "GET /tw-v2/user/affiliates",
+  "GET /tw-v2/user/articles",
+  "GET /tw-v2/user/by-id",
+  "GET /tw-v2/user/by-ids",
+  "GET /tw-v2/user/by-username",
+  "GET /tw-v2/user/by-usernames",
+  "GET /tw-v2/user/followers",
+  "GET /tw-v2/user/followers-ids",
+  "GET /tw-v2/user/followers-list",
+  "GET /tw-v2/user/following",
+  "GET /tw-v2/user/following-ids",
+  "GET /tw-v2/user/following-list",
+  "GET /tw-v2/user/friendship",
+  "GET /tw-v2/user/highlights",
+  "GET /tw-v2/user/list-memberships",
+  "GET /tw-v2/user/lists",
+  "GET /tw-v2/user/photos",
+  "GET /tw-v2/user/posts",
+  "GET /tw-v2/user/replies",
+  "GET /tw-v2/user/reposts",
+  "GET /tw-v2/user/similar-accounts",
+  "GET /tw-v2/user/subscriptions",
+  "GET /tw-v2/user/tweets",
+  "GET /tw-v2/user/tweets-and-replies",
+  "GET /tw-v2/user/verified-followers",
+  "GET /tw-v2/user/videos",
+]);
+
+// Tool names a description mentions, as whole names, so tweetapi_user_by_ids does not count as a
+// mention of tweetapi_user_by_id.
+function mentionedTools(description: string): Set<string> {
+  return new Set(description.match(/\btweetapi_[a-z0-9_]+\b/g) ?? []);
+}
+
+const DASHBOARD_OPENAPI_PATH = join(
+  process.env.TWEETAPI_DASHBOARD_REPO ?? resolve(process.cwd(), "../tweetapi-dashboard"),
+  "public/openapi-v2.json"
+);
+
 describe("live TweetAPI tool definitions", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -23,7 +91,7 @@ describe("live TweetAPI tool definitions", () => {
     const names = LIVE_TOOL_ENDPOINTS.map((tool) => tool.name);
     const paths = LIVE_TOOL_ENDPOINTS.map((tool) => tool.path);
 
-    expect(names).toHaveLength(47);
+    expect(names).toHaveLength(50);
     expect(names).toEqual([
       "tweetapi_user_by_username",
       "tweetapi_user_by_usernames",
@@ -36,6 +104,9 @@ describe("live TweetAPI tool definitions", () => {
       "tweetapi_user_subscriptions",
       "tweetapi_user_tweets",
       "tweetapi_user_tweets_and_replies",
+      "tweetapi_user_posts",
+      "tweetapi_user_replies",
+      "tweetapi_user_reposts",
       "tweetapi_user_followers_ids",
       "tweetapi_user_following_ids",
       "tweetapi_user_followers_list",
@@ -91,63 +162,109 @@ describe("live TweetAPI tool definitions", () => {
   });
 
   it("only uses endpoints the public docs list as read-only without an X login", () => {
-    // Every GET or POST in https://tweetapi.com/openapi-v2.json marked x-tweetapi-safety
-    // "read-only" with x-tweetapi-requires-twitter-auth false (checked 2026-11-04). A path
-    // missing here is not public: it needs docs and review before any tool can use it.
-    const documentedPublicReads = new Set([
-      "GET /tw-v2/account/usage",
-      "GET /tw-v2/community/details",
-      "GET /tw-v2/community/media",
-      "GET /tw-v2/community/members",
-      "GET /tw-v2/community/search",
-      "GET /tw-v2/community/tweets",
-      "GET /tw-v2/list/details",
-      "GET /tw-v2/list/followers",
-      "GET /tw-v2/list/members",
-      "GET /tw-v2/list/search",
-      "GET /tw-v2/list/tweets",
-      "GET /tw-v2/search",
-      "GET /tw-v2/space/by-id",
-      "GET /tw-v2/space/stream-url",
-      "GET /tw-v2/trends",
-      "GET /tw-v2/trends/locations",
-      "GET /tw-v2/tweet/details",
-      "GET /tw-v2/tweet/details-by-ids",
-      "GET /tw-v2/tweet/hidden-replies",
-      "GET /tw-v2/tweet/quotes",
-      "GET /tw-v2/tweet/retweets",
-      "POST /tw-v2/tweet/translate",
-      "GET /tw-v2/user/about-account",
-      "GET /tw-v2/user/affiliates",
-      "GET /tw-v2/user/articles",
-      "GET /tw-v2/user/by-id",
-      "GET /tw-v2/user/by-ids",
-      "GET /tw-v2/user/by-username",
-      "GET /tw-v2/user/by-usernames",
-      "GET /tw-v2/user/followers",
-      "GET /tw-v2/user/followers-ids",
-      "GET /tw-v2/user/followers-list",
-      "GET /tw-v2/user/following",
-      "GET /tw-v2/user/following-ids",
-      "GET /tw-v2/user/following-list",
-      "GET /tw-v2/user/friendship",
-      "GET /tw-v2/user/highlights",
-      "GET /tw-v2/user/list-memberships",
-      "GET /tw-v2/user/lists",
-      "GET /tw-v2/user/photos",
-      "GET /tw-v2/user/similar-accounts",
-      "GET /tw-v2/user/subscriptions",
-      "GET /tw-v2/user/tweets",
-      "GET /tw-v2/user/tweets-and-replies",
-      "GET /tw-v2/user/verified-followers",
-      "GET /tw-v2/user/videos",
-    ]);
     const used = new Set(LIVE_TOOL_ENDPOINTS.map((tool) => `${tool.method} ${tool.path}`));
 
-    expect(documentedPublicReads.size).toBe(46);
-    expect([...used].filter((route) => !documentedPublicReads.has(route))).toEqual([]);
+    expect(DOCUMENTED_PUBLIC_READS.size).toBe(49);
+    expect([...used].filter((route) => !DOCUMENTED_PUBLIC_READS.has(route))).toEqual([]);
     // And each documented public read has a tool.
-    expect([...documentedPublicReads].filter((route) => !used.has(route))).toEqual([]);
+    expect([...DOCUMENTED_PUBLIC_READS].filter((route) => !used.has(route))).toEqual([]);
+  });
+
+  it.skipIf(!existsSync(DASHBOARD_OPENAPI_PATH))(
+    "matches the dashboard's public API description: read-only operations without an X login",
+    () => {
+      const openapi = JSON.parse(readFileSync(DASHBOARD_OPENAPI_PATH, "utf8")) as {
+        paths: Record<string, Record<string, Record<string, unknown>>>;
+      };
+      const publicReads = new Set<string>();
+
+      for (const [path, operations] of Object.entries(openapi.paths)) {
+        for (const [method, operation] of Object.entries(operations)) {
+          if (!["get", "post", "put", "patch", "delete"].includes(method)) continue;
+          if (
+            operation["x-tweetapi-safety"] === "read-only" &&
+            operation["x-tweetapi-requires-twitter-auth"] === false
+          ) {
+            publicReads.add(`${method.toUpperCase()} ${path}`);
+          }
+        }
+      }
+
+      expect([...DOCUMENTED_PUBLIC_READS].filter((route) => !publicReads.has(route))).toEqual([]);
+      expect([...publicReads].filter((route) => !DOCUMENTED_PUBLIC_READS.has(route))).toEqual([]);
+    }
+  );
+
+  it("only names tools that exist in live tool descriptions", () => {
+    const names = new Set(LIVE_TOOL_ENDPOINTS.map((tool) => tool.name));
+
+    for (const endpoint of LIVE_TOOL_ENDPOINTS) {
+      for (const mentioned of mentionedTools(endpoint.description)) {
+        expect(names.has(mentioned), `${endpoint.name} mentions ${mentioned}`).toBe(true);
+      }
+    }
+  });
+
+  it("tells the profile timelines and partial results apart, pointing to the right sibling", () => {
+    const description = (name: string) =>
+      LIVE_TOOL_ENDPOINTS.find((tool) => tool.name === name)?.description ?? "";
+    const pointers: Record<string, string[]> = {
+      tweetapi_user_tweets: [
+        "tweetapi_user_posts",
+        "tweetapi_user_tweets_and_replies",
+        "tweetapi_user_reposts",
+      ],
+      tweetapi_user_tweets_and_replies: [
+        "tweetapi_user_replies",
+        "tweetapi_user_posts",
+        "tweetapi_user_tweets",
+      ],
+      tweetapi_user_posts: [
+        "tweetapi_user_tweets_and_replies",
+        "tweetapi_user_replies",
+        "tweetapi_user_reposts",
+        "tweetapi_user_highlights",
+      ],
+      tweetapi_user_replies: ["tweetapi_user_tweets_and_replies", "tweetapi_user_posts"],
+      tweetapi_user_reposts: ["tweetapi_tweet_retweets", "tweetapi_user_posts"],
+      tweetapi_user_highlights: ["tweetapi_user_posts"],
+      tweetapi_tweet_retweets: ["tweetapi_user_reposts"],
+      tweetapi_user_by_ids: ["tweetapi_user_by_usernames", "tweetapi_user_by_id"],
+      tweetapi_user_photos: ["tweetapi_tweet_details_by_ids"],
+      tweetapi_community_media: ["tweetapi_tweet_details_by_ids"],
+    };
+
+    for (const [name, siblings] of Object.entries(pointers)) {
+      const mentioned = mentionedTools(description(name));
+      for (const sibling of siblings) {
+        expect(mentioned.has(sibling), `${name} -> ${sibling}`).toBe(true);
+      }
+    }
+    // Whole names only: a longer name does not count as a mention of a shorter one.
+    expect(mentionedTools("use tweetapi_user_by_ids").has("tweetapi_user_by_id")).toBe(false);
+    expect(description("tweetapi_user_tweets_and_replies")).toContain("All view");
+    expect(description("tweetapi_user_tweets_and_replies")).not.toContain("Replies tab of");
+    expect(description("tweetapi_user_replies")).toContain("Replies tab");
+    expect(description("tweetapi_user_tweets")).toContain("without their replies");
+    expect(description("tweetapi_user_tweets")).toContain("pinned post");
+    // The public docs do not say whether this timeline includes reposts, so the tool does not.
+    expect(description("tweetapi_user_tweets")).not.toMatch(
+      /original|(no|without|includes?|with) reposts/i
+    );
+    expect(description("tweetapi_user_by_ids")).toContain("can be empty");
+    expect(description("tweetapi_tweet_details")).toContain("tweet is null");
+    // A repost keeps its own values when X does not show the original.
+    expect(description("tweetapi_tweet_metrics")).toContain(
+      "On a repost the counts are the original post's when X shows the original."
+    );
+    expect(description("tweetapi_user_reposts")).toContain(
+      "when X shows the original, the repost's text and counts are the original's"
+    );
+    expect(description("tweetapi_community_search")).toContain("single page");
+    expect(description("tweetapi_account_usage")).toContain("apiKey");
+    // TweetAPI's docs describe the request limit per rolling second, so no tool says per-minute.
+    expect(description("tweetapi_account_usage")).toContain("counts toward the request rate limit");
+    expect(LIVE_TOOL_ENDPOINTS.filter((tool) => /per-minute/.test(tool.description))).toEqual([]);
   });
 
   it("accepts batches of up to 100 users, matching the TweetAPI batch limit", () => {
@@ -175,6 +292,7 @@ describe("live TweetAPI tool definitions", () => {
       "ct0",
       "proxy",
       "password",
+      "twoFactorSecret",
       "cookie",
       "cookies",
       "apiKey",
@@ -276,6 +394,7 @@ describe("live TweetAPI tool definitions", () => {
                   name: "TweetAPI",
                   verified: true,
                   isBlueVerified: false,
+                  verificationType: "Business",
                 },
                 createdAt: "2026-07-01T00:00:00.000Z",
                 type: "tweet",
@@ -328,6 +447,8 @@ describe("live TweetAPI tool definitions", () => {
             name: "TweetAPI",
             verified: true,
             isBlueVerified: false,
+            verifiedType: null,
+            verificationType: "Business",
           },
           createdAt: "2026-07-01T00:00:00.000Z",
           type: "tweet",
@@ -858,6 +979,11 @@ describe("live tool results", () => {
           .filter((field) => field in minimalArgs)
           .map((field) => [field, minimalArgs[field]])
       );
+      // Profile timelines sort by Recent or MostLiked, not by Relevance.
+      if (endpoint.inputSchema.sortBy?.safeParse(args.sortBy).success === false) {
+        args.sortBy = "Recent";
+      }
+      expect(z.object(endpoint.inputSchema).safeParse(args).success, endpoint.name).toBe(true);
 
       const result = await tool.handler(args);
 
@@ -917,6 +1043,51 @@ describe("profile tabs, Lists, hidden replies, community media and trends", () =
       result: { [key]: [expect.any(Object)] },
     });
     expect(outputSchema.safeParse(result.structuredContent).success).toBe(true);
+  });
+
+  it.each([
+    ["tweetapi_user_tweets_and_replies", "/tw-v2/user/tweets-and-replies"],
+    ["tweetapi_user_highlights", "/tw-v2/user/highlights"],
+  ])("%s sends the same request as before when sortBy is omitted", async (name, path) => {
+    const endpoint = LIVE_TOOL_ENDPOINTS.find((item) => item.name === name);
+    if (!endpoint) throw new Error(`Missing live tool ${name}`);
+    const page = { data: [sampleTweet("1")], pagination: { nextCursor: null, prevCursor: null } };
+    const { tool, fetchMock } = setup(name, () => jsonResponse(page));
+
+    // Parsing the input the way the MCP SDK does adds no sortBy default.
+    expect(z.object(endpoint.inputSchema).parse({ userId: "12", cursor: "c1" })).toEqual({
+      userId: "12",
+      cursor: "c1",
+    });
+
+    await tool.handler({ userId: "12", cursor: "c1" });
+    await tool.handler({ userId: "12", cursor: "c1", sortBy: "MostLiked" });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      `https://api.example.test${path}?userId=12&cursor=c1`
+    );
+    expect(String(fetchMock.mock.calls[1][0])).toBe(
+      `https://api.example.test${path}?userId=12&cursor=c1&sortBy=MostLiked`
+    );
+  });
+
+  it("accepts only Recent and MostLiked as a profile timeline sortBy", () => {
+    for (const name of [
+      "tweetapi_user_tweets_and_replies",
+      "tweetapi_user_highlights",
+      "tweetapi_user_posts",
+    ]) {
+      const sortBy = LIVE_TOOL_ENDPOINTS.find((item) => item.name === name)?.inputSchema.sortBy;
+      if (!sortBy) throw new Error(`Missing sortBy on ${name}`);
+
+      expect(sortBy.safeParse("Recent").success, name).toBe(true);
+      expect(sortBy.safeParse("MostLiked").success, name).toBe(true);
+      expect(sortBy.safeParse(undefined).success, name).toBe(true);
+      for (const invalid of ["Relevance", "Recency", "Likes", "mostliked", ""]) {
+        expect(sortBy.safeParse(invalid).success, `${name} ${invalid}`).toBe(false);
+      }
+    }
   });
 
   it("returns similar accounts as one unpaginated result", async () => {
@@ -1114,6 +1285,154 @@ describe("profile tabs, Lists, hidden replies, community media and trends", () =
   });
 });
 
+describe("user posts, replies and reposts", () => {
+  const NEW_TOOLS = [
+    ["tweetapi_user_posts", "/tw-v2/user/posts", ["userId", "cursor", "sortBy", "responseFormat"]],
+    ["tweetapi_user_replies", "/tw-v2/user/replies", ["userId", "cursor", "responseFormat"]],
+    ["tweetapi_user_reposts", "/tw-v2/user/reposts", ["userId", "cursor", "responseFormat"]],
+  ] as const;
+
+  it.each(NEW_TOOLS)(
+    "%s is a public read-only GET on %s with only ID, paging and format inputs",
+    (name, path, inputs) => {
+      const endpoint = LIVE_TOOL_ENDPOINTS.find((item) => item.name === name);
+
+      expect(endpoint).toMatchObject({ method: "GET", path, compactKind: "tweets" });
+      expect(endpoint?.bodyFields).toBeUndefined();
+      expect(endpoint?.responseShape).toBeUndefined();
+      expect(Object.keys(endpoint?.inputSchema ?? {})).toEqual(inputs);
+      // userId is numeric only: no hidden username lookup, no links, no credentials.
+      expect(endpoint?.inputSchema.userId.safeParse("jack").success).toBe(false);
+      expect(endpoint?.identifiers).toBeUndefined();
+    }
+  );
+
+  it.each(NEW_TOOLS)("%s forwards one GET to %s and pages with the cursor", async (name, path) => {
+    const page = {
+      data: [sampleTweet("1"), sampleTweet("2")],
+      pagination: { nextCursor: "next-page", prevCursor: "prev-page" },
+    };
+    const { tool, fetchMock } = setup(name, () => jsonResponse(page));
+
+    const result = await tool.handler({
+      userId: "12",
+      cursor: "c1",
+      authToken: "YOUR_X_AUTH_TOKEN",
+      ct0: "YOUR_X_CT0",
+    });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [URL, RequestInit];
+    expect(String(url)).toBe(`https://api.example.test${path}?userId=12&cursor=c1`);
+    expect(init.method).toBe("GET");
+    expect(init.body).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      tool: name,
+      endpoint: { method: "GET", path },
+      completeness: { scope: "page", nextCursor: "next-page", moreAvailable: true, itemCount: 2 },
+      output: { format: "full", fieldsOmitted: [] },
+      cost: { estimatedUnits: 1 },
+      result: page,
+    });
+    expect(tool.description).toContain("call again with cursor");
+    expect(outputSchema.safeParse(result.structuredContent).success).toBe(true);
+  });
+
+  it.each(NEW_TOOLS)("%s returns compact posts without dropping any", async (name) => {
+    const { tool } = setup(name, () =>
+      jsonResponse({ data: [sampleTweet("1"), sampleTweet("2")], pagination: { nextCursor: null } })
+    );
+
+    const result = await tool.handler({ userId: "12", responseFormat: "compact" });
+
+    expect(result.structuredContent).toMatchObject({
+      completeness: { nextCursor: null, moreAvailable: false, itemCount: 2 },
+      output: { format: "compact", itemsOmitted: 0 },
+      result: {
+        tweets: [
+          { id: "1", url: "https://x.com/jack/status/1", text: "post text" },
+          { id: "2", url: "https://x.com/jack/status/2", text: "post text" },
+        ],
+      },
+    });
+    expect(JSON.stringify(result.structuredContent?.result)).not.toContain("long bio");
+  });
+
+  it("sends the posts sortBy only when it is set", async () => {
+    const { tool, fetchMock } = setup("tweetapi_user_posts", () =>
+      jsonResponse({ data: [], pagination: { nextCursor: null } })
+    );
+
+    await tool.handler({ userId: "12" });
+    await tool.handler({ userId: "12", sortBy: "MostLiked", cursor: "c2" });
+
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://api.example.test/tw-v2/user/posts?userId=12",
+      "https://api.example.test/tw-v2/user/posts?userId=12&sortBy=MostLiked&cursor=c2",
+    ]);
+  });
+
+  it("keeps each reply's replyTo and the reposted original in compact results", async () => {
+    const reply = {
+      ...sampleTweet("5", "@jill agreed"),
+      type: "reply",
+      replyTo: { tweetId: "4", userId: "13", username: "jill" },
+    };
+    const repost = {
+      ...sampleTweet("7", "original text"),
+      type: "retweet",
+      retweetedTweet: {
+        ...sampleTweet("6", "original text"),
+        author: { id: "13", username: "jill", name: "jill" },
+      },
+    };
+    const replies = setup("tweetapi_user_replies", () =>
+      jsonResponse({ data: [reply], pagination: { nextCursor: null } })
+    );
+    const reposts = setup("tweetapi_user_reposts", () =>
+      jsonResponse({ data: [repost], pagination: { nextCursor: null } })
+    );
+
+    const replyResult = await replies.tool.handler({ userId: "12", responseFormat: "compact" });
+    const repostResult = await reposts.tool.handler({ userId: "12", responseFormat: "compact" });
+
+    expect(replyResult.structuredContent).toMatchObject({
+      result: {
+        tweets: [{ id: "5", type: "reply", replyTo: { tweetId: "4", username: "jill" } }],
+      },
+    });
+    expect(repostResult.structuredContent).toMatchObject({
+      result: {
+        tweets: [
+          {
+            id: "7",
+            type: "retweet",
+            author: { username: "jack" },
+            retweetedTweet: {
+              id: "6",
+              url: "https://x.com/jill/status/6",
+              text: "original text",
+              author: { username: "jill" },
+            },
+          },
+        ],
+      },
+    });
+  });
+
+  it("warns on an empty page that still has a cursor", async () => {
+    const { tool } = setup("tweetapi_user_replies", () =>
+      jsonResponse({ data: [], pagination: { nextCursor: "more", prevCursor: null } })
+    );
+
+    const result = await tool.handler({ userId: "12" });
+
+    expect(result.structuredContent).toMatchObject({
+      completeness: { itemCount: 0, nextCursor: "more", note: expect.stringContaining("stop") },
+    });
+  });
+});
+
 describe("account usage tool", () => {
   const usage = {
     data: {
@@ -1149,6 +1468,7 @@ describe("account usage tool", () => {
       result: usage,
     });
     expect(String(result.structuredContent?.notice)).toContain("0 units");
+    expect(String(result.structuredContent?.notice)).toContain("request rate limit");
     expect(outputSchema.safeParse(result.structuredContent).success).toBe(true);
   });
 
@@ -1210,9 +1530,11 @@ describe("live tool errors", () => {
   });
 
   it.each([
-    ["RATE_LIMITED", "rate_limited", true, /per-minute rate limit/],
+    ["RATE_LIMITED", "rate_limited", true, /rate limit reached: too many requests per second/],
     ["QUOTA_EXHAUSTED", "quota_exhausted", false, /units are used up/],
     ["SUBSCRIPTION_INACTIVE", "subscription_inactive", false, /not active/],
+    ["API_KEY_RATE_LIMITED", "api_key_rate_limited", true, /rate limit set for it/],
+    ["API_KEY_QUOTA_EXHAUSTED", "api_key_quota_exhausted", false, /starts again in 17s/],
     [undefined, "unknown", true, /rate limit or quota/],
   ])("explains a 429 with upstream code %s", async (upstreamCode, reason, retryable, message) => {
     const { tool } = setup("tweetapi_search", () =>
@@ -1233,6 +1555,119 @@ describe("live tool errors", () => {
       retryAfterSeconds: 17,
       cost: { estimatedUnits: 0 },
     });
+  });
+
+  it("says waiting will not help when an API key has used its units in total", async () => {
+    // TweetAPI sends no Retry-After for a key limit in total: it never starts again.
+    const { tool, fetchMock } = setup("tweetapi_search", () =>
+      jsonResponse(
+        { statusCode: 429, message: "limit", code: "API_KEY_QUOTA_EXHAUSTED" },
+        { status: 429 }
+      )
+    );
+
+    const body = errorBody(await tool.handler({ query: "x", type: "Latest" }));
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(body.error.message).toMatch(/in total, so waiting will not help/);
+    expect(body.error.details).toMatchObject({
+      reason: "api_key_quota_exhausted",
+      upstreamCode: "API_KEY_QUOTA_EXHAUSTED",
+      retryable: false,
+      cost: { estimatedUnits: 0 },
+    });
+    expect(body.error.details).not.toHaveProperty("retryAfterSeconds");
+  });
+
+  it("reports the wait until a monthly API key limit starts again", async () => {
+    const { tool } = setup("tweetapi_search", () =>
+      jsonResponse(
+        { statusCode: 429, message: "limit", code: "API_KEY_QUOTA_EXHAUSTED" },
+        { status: 429, headers: { "Retry-After": "2678400" } }
+      )
+    );
+
+    const body = errorBody(await tool.handler({ query: "x", type: "Latest" }));
+
+    expect(body.error.details).toMatchObject({ retryable: false, retryAfterSeconds: 2678400 });
+    expect(body.error.message).toContain("starts again in 2678400s");
+  });
+
+  it.each([
+    ["tweetapi_user_by_username", { username: "gone" }],
+    ["tweetapi_user_by_id", { userId: "12" }],
+    ["tweetapi_user_tweets", { userId: "12" }],
+    ["tweetapi_user_posts", { userId: "12" }],
+  ])("%s reports a suspended account as X's answer, not a key problem", async (name, args) => {
+    const { tool, fetchMock } = setup(name, () =>
+      jsonResponse({ statusCode: 403, message: "User is suspended" }, { status: 403 })
+    );
+
+    const body = errorBody(await tool.handler(args));
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(body.error.code).toBe("TWEETAPI_FORBIDDEN");
+    expect(body.error.message).toMatch(/X reports this account as suspended/);
+    expect(body.error.message).toMatch(/not a problem with the API key/);
+    expect(body.error.details).toMatchObject({
+      layer: "tweetapi_api",
+      statusCode: 403,
+      retryable: false,
+      cost: { estimatedUnits: 0 },
+    });
+  });
+
+  it.each(["user is suspended", " USER IS SUSPENDED. "])(
+    "matches the whole suspended-account message, ignoring case, spaces and a final stop: %j",
+    async (message) => {
+      const { tool } = setup("tweetapi_user_by_id", () =>
+        jsonResponse({ statusCode: 403, message }, { status: 403 })
+      );
+
+      const body = errorBody(await tool.handler({ userId: "12" }));
+
+      expect(body.error.details).toMatchObject({ layer: "tweetapi_api", retryable: false });
+    }
+  );
+
+  it.each([
+    [{ statusCode: 403, message: "Forbidden" }],
+    [{ statusCode: 403, message: "Your account has been suspended", code: "ACCOUNT_SUSPENDED" }],
+    // Near matches: only the whole message "User is suspended" is X's answer about the account.
+    [{ statusCode: 403, message: "API user is suspended" }],
+    [{ statusCode: 403, message: "User is suspended from this plan" }],
+    [{ statusCode: 403, message: "User is suspended.." }],
+    [{ statusCode: 403 }],
+    ["not json"],
+  ])("keeps every other 403 as a refusal for the API key or plan: %j", async (upstream) => {
+    const { tool } = setup("tweetapi_user_by_id", () =>
+      typeof upstream === "string"
+        ? new Response(upstream, { status: 403 })
+        : jsonResponse(upstream, { status: 403 })
+    );
+
+    const body = errorBody(await tool.handler({ userId: "12" }));
+
+    expect(body.error.code).toBe("TWEETAPI_FORBIDDEN");
+    expect(body.error.message).toBe(
+      "TweetAPI refused this request for the current API key or plan."
+    );
+    expect(body.error.details).toMatchObject({
+      layer: "tweetapi_api_key",
+      retryable: false,
+      cost: { estimatedUnits: 0 },
+    });
+  });
+
+  it("does not treat a suspended-account message on another status as a 403", async () => {
+    const { tool } = setup("tweetapi_user_by_id", () =>
+      jsonResponse({ statusCode: 401, message: "User is suspended" }, { status: 401 })
+    );
+
+    const body = errorBody(await tool.handler({ userId: "12" }));
+
+    expect(body.error.code).toBe("TWEETAPI_AUTH_FAILED");
+    expect(body.error.details).toMatchObject({ layer: "tweetapi_api_key" });
   });
 
   it("marks a not-found result as billed and does not guess why it is missing", async () => {
@@ -1281,10 +1716,57 @@ describe("live tool errors", () => {
     const now = Date.parse("2026-10-28T12:00:00.000Z");
 
     expect(parseRetryAfter("5", now)).toBe(5);
+    expect(parseRetryAfter(" 0 ", now)).toBe(0);
+    // A valid HTTP date in the future gives the seconds until then; one in the past gives 0.
     expect(parseRetryAfter("Wed, 28 Oct 2026 12:00:30 GMT", now)).toBe(30);
     expect(parseRetryAfter("Wed, 28 Oct 2026 11:00:00 GMT", now)).toBe(0);
-    expect(parseRetryAfter("soon", now)).toBeUndefined();
     expect(parseRetryAfter(null, now)).toBeUndefined();
-    expect(parseRetryAfter("999999999", now)).toBe(86400);
+    // Waits up to the documented 31 days pass through; longer ones are capped to it.
+    expect(parseRetryAfter("86401", now)).toBe(86401);
+    expect(parseRetryAfter("2678400", now)).toBe(2678400);
+    expect(parseRetryAfter("2678401", now)).toBe(2678400);
+    expect(parseRetryAfter("999999999", now)).toBe(2678400);
+    expect(parseRetryAfter("99999999999999999999999", now)).toBe(2678400);
+    expect(parseRetryAfter("Wed, 30 Dec 2026 12:00:00 GMT", now)).toBe(2678400);
   });
+
+  it.each([
+    "-45",
+    "-1",
+    "1.5",
+    "+5",
+    "1e3",
+    "soon",
+    "",
+    "   ",
+    "2026-10-28T12:00:30Z",
+    "Thu, 28 Oct 2026 12:00:30 GMT",
+    "Wed, 31 Feb 2026 12:00:30 GMT",
+    "Wed, 28 Oct 2026 12:00:30 UTC",
+  ])("treats Retry-After %j as no usable value", (value) => {
+    expect(parseRetryAfter(value, Date.parse("2026-10-28T12:00:00.000Z"))).toBeUndefined();
+  });
+
+  it.each(["-45", "1.5", "soon", ""])(
+    "does not guess when a key's units start again from an unusable Retry-After %j",
+    async (header) => {
+      const { tool } = setup("tweetapi_search", () =>
+        jsonResponse(
+          { statusCode: 429, message: "limit", code: "API_KEY_QUOTA_EXHAUSTED" },
+          { status: 429, headers: { "Retry-After": header } }
+        )
+      );
+
+      const body = errorBody(await tool.handler({ query: "x", type: "Latest" }));
+
+      expect(body.error.message).toContain("could not be read");
+      expect(body.error.message).toContain("tweetapi_account_usage");
+      expect(body.error.message).not.toMatch(/starts again in|in total/);
+      expect(body.error.details).toMatchObject({
+        reason: "api_key_quota_exhausted",
+        retryable: false,
+      });
+      expect(body.error.details).not.toHaveProperty("retryAfterSeconds");
+    }
+  );
 });
