@@ -78,9 +78,10 @@ Request bodies are capped separately by `MCP_MAX_BODY_BYTES`.
 - MCP OAuth problems (missing, expired, wrong-audience, wrong-scope, or revoked grants) fail the
   HTTP request with `401` or `403` and a `WWW-Authenticate` challenge, so clients can refresh or
   sign in again. Resolver outages return `503` without a challenge.
-- TweetAPI API key problems after a valid grant (`401`/`403` from TweetAPI) come back as tool
-  results with `isError: true` and `details.layer: "tweetapi_api_key"`. They must not trigger an
-  OAuth challenge, because signing in again with the same key would not fix them.
+- TweetAPI API key problems after a valid grant (a `401` from TweetAPI, or a `403` other than one
+  saying the requested X account is suspended, which has `details.layer: "tweetapi_api"`) come back
+  as tool results with `isError: true` and `details.layer: "tweetapi_api_key"`. They must not
+  trigger an OAuth challenge, because signing in again with the same key would not fix them.
 - Tool error details never include the resolved API key.
 
 Authenticated account tools or write-action tools need a separate scoped auth design with scopes,

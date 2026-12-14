@@ -45,6 +45,10 @@ describe("unit cost estimates", () => {
       estimatedUnits: 0,
     });
     expect(catalogCostSummary("GET", "/tw-v2/account/usage").unitsPerSuccessfulCall).toBe(0);
+    expect(catalogCostSummary("GET", "/tw-v2/account/usage").note).toContain("request rate limit");
+    expect(estimateCallCost("GET", "/tw-v2/account/usage", 200).reason).toContain(
+      "request rate limit"
+    );
   });
 
   it("prices every live tool as 1 unit except the free usage check", () => {

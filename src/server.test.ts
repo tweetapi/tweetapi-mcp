@@ -306,6 +306,50 @@ describe("TweetAPI MCP server", () => {
     }
   });
 
+  it("sends no profile sortBy unless the caller sets one, and rejects unknown values", async () => {
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ data: [], pagination: { nextCursor: null } }))
+    );
+    const connection = await connectServer({
+      live: true,
+      liveTools: {
+        apiKey: "YOUR_API_KEY",
+        apiBaseUrl: "https://api.example.test",
+        fetch: fetchMock,
+      },
+    });
+
+    try {
+      for (const [name, path] of [
+        ["tweetapi_user_tweets_and_replies", "/tw-v2/user/tweets-and-replies"],
+        ["tweetapi_user_highlights", "/tw-v2/user/highlights"],
+        ["tweetapi_user_posts", "/tw-v2/user/posts"],
+      ]) {
+        fetchMock.mockClear();
+        const plain = await connection.client.callTool({ name, arguments: { userId: "12" } });
+        const sorted = await connection.client.callTool({
+          name,
+          arguments: { userId: "12", sortBy: "MostLiked" },
+        });
+        const invalid = await connection.client.callTool({
+          name,
+          arguments: { userId: "12", sortBy: "Relevance" },
+        });
+
+        expect(plain.isError, name).toBeUndefined();
+        expect(sorted.isError, name).toBeUndefined();
+        expect(invalid.isError, name).toBe(true);
+        expect(fetchMock, name).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+          `https://api.example.test${path}?userId=12`,
+          `https://api.example.test${path}?userId=12&sortBy=MostLiked`,
+        ]);
+      }
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("lists cost, response formats, and link inputs in the tool catalog", async () => {
     const connection = await connectServer();
 
@@ -366,7 +410,7 @@ describe("TweetAPI MCP server", () => {
       const path = new URL(String(input)).pathname;
       const body =
         bodies[path] ??
-        (/(tweets|quotes|replies|photos|videos|highlights|articles|media)$/.test(path)
+        (/(tweets|posts|quotes|replies|photos|videos|highlights|articles|media)$/.test(path)
           ? { data: [tweet], pagination: { nextCursor: "n", prevCursor: null } }
           : { data: [user], pagination: { nextCursor: null, prevCursor: null } });
       return new Response(JSON.stringify(body));

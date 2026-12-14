@@ -441,6 +441,170 @@ describe("compact users", () => {
   });
 });
 
+describe("compact fields added from the current API docs", () => {
+  it("keeps verification type, parody and automated labels, and unavailability", () => {
+    const labelled = user({
+      verifiedType: "This account is verified because it's an official organization on X.",
+      verificationType: "Business",
+      parodyLabel: "Parody",
+      isAutomated: true,
+      automatedBy: "jack",
+      isUnavailable: true,
+      unavailableReason: "Suspended",
+    });
+
+    expect(compactUser(labelled)).toMatchObject({
+      verifiedType: "This account is verified because it's an official organization on X.",
+      verificationType: "Business",
+      parodyLabel: "Parody",
+      isAutomated: true,
+      automatedBy: "jack",
+      isUnavailable: true,
+      unavailableReason: "Suspended",
+    });
+    // Accounts inside posts keep the verification type and labels too.
+    expect(compactTweet(tweet({ author: labelled }))).toMatchObject({
+      author: { verificationType: "Business", parodyLabel: "Parody", isAutomated: true },
+    });
+    // Missing values are printed as null, like every other compact field.
+    expect(compactUser({ id: "1" })).toMatchObject({
+      verificationType: null,
+      parodyLabel: null,
+      isAutomated: null,
+      automatedBy: null,
+      isUnavailable: null,
+      unavailableReason: null,
+    });
+  });
+
+  it("keeps the pinned flag and the quoted post link on posts", () => {
+    expect(
+      compactTweet(tweet({ isPinned: true, quotedTweetUrl: "https://twitter.com/jack/status/20" }))
+    ).toMatchObject({ isPinned: true, quotedTweetUrl: "https://twitter.com/jack/status/20" });
+    expect(compactTweet({ id: "5" })).toMatchObject({ isPinned: null, quotedTweetUrl: null });
+  });
+
+  it("gains keys and loses none compared with the 0.3 compact format", () => {
+    const before = {
+      user: [
+        "id",
+        "username",
+        "name",
+        "url",
+        "bio",
+        "location",
+        "website",
+        "createdAt",
+        "avatar",
+        "followerCount",
+        "followingCount",
+        "tweetCount",
+        "listedCount",
+        "mediaCount",
+        "favoritesCount",
+        "verified",
+        "isBlueVerified",
+        "verifiedType",
+        "isProtected",
+        "verifiedSince",
+        "isIdentityVerified",
+        "possiblySensitive",
+        "profileInterstitialType",
+        "pinnedTweetIds",
+        "withheldInCountries",
+      ],
+      author: [
+        "id",
+        "username",
+        "name",
+        "url",
+        "verified",
+        "isBlueVerified",
+        "verifiedType",
+        "isProtected",
+        "verifiedSince",
+        "isIdentityVerified",
+      ],
+      tweet: [
+        "id",
+        "url",
+        "text",
+        "createdAt",
+        "lang",
+        "type",
+        "conversationId",
+        "author",
+        "replyTo",
+        "metrics",
+        "media",
+        "urls",
+        "hashtags",
+        "mentions",
+        "symbols",
+        "card",
+        "poll",
+        "article",
+        "quotedTweet",
+        "retweetedTweet",
+        "isEdited",
+        "possiblySensitive",
+        "limitedActions",
+        "hasAIGeneratedMedia",
+        "isPaidPromotion",
+        "isTranslatable",
+        "translatedText",
+        "hasBirdwatchNotes",
+        "place",
+        "communityId",
+        "source",
+      ],
+    };
+    const compact = compactTweet(tweet()) as Record<string, unknown>;
+    const keys = {
+      user: Object.keys(compactUser(user()) as object),
+      author: Object.keys(compact.author as object),
+      tweet: Object.keys(compact),
+    };
+
+    for (const kind of ["user", "author", "tweet"] as const) {
+      expect(keys[kind], kind).toEqual(expect.arrayContaining(before[kind]));
+    }
+    expect(keys.user.filter((key) => !before.user.includes(key))).toEqual([
+      "verificationType",
+      "parodyLabel",
+      "isAutomated",
+      "automatedBy",
+      "isUnavailable",
+      "unavailableReason",
+    ]);
+    expect(keys.author.filter((key) => !before.author.includes(key))).toEqual([
+      "verificationType",
+      "parodyLabel",
+      "isAutomated",
+    ]);
+    expect(keys.tweet.filter((key) => !before.tweet.includes(key))).toEqual([
+      "isPinned",
+      "quotedTweetUrl",
+    ]);
+  });
+
+  it("names the raw text forms and the new user details it leaves out", () => {
+    const tweetOmitted = outputInfo("compact", "tweets").fieldsOmitted.join(" ");
+    const userOmitted = outputInfo("compact", "users").fieldsOmitted.join(" ");
+
+    for (const field of ["fullText", "entities", "noteTweet", "retweetedBy", "hasVideo"]) {
+      expect(tweetOmitted).toContain(field);
+    }
+    for (const field of ["profileUrl", "canDm", "withheld scope", "Tip Jar"]) {
+      expect(userOmitted).toContain(field);
+    }
+    // The poll note describes the data only.
+    expect(outputInfo("compact", "tweets").fieldsOmitted).toContain(
+      "poll alias fields, raw poll values, and viewer-specific vote state"
+    );
+  });
+});
+
 describe("compactResult", () => {
   it("never drops items from a page", () => {
     const page = { data: [tweet({ id: "1" }), tweet({ id: "2" }), tweet({ id: "3" })] };
@@ -542,9 +706,12 @@ describe("compactResult", () => {
         verified: false,
         isBlueVerified: true,
         verifiedType: null,
+        verificationType: null,
         isProtected: false,
         verifiedSince: null,
         isIdentityVerified: false,
+        parodyLabel: null,
+        isAutomated: null,
       },
     });
     // No link is invented for an ID that is not numeric.

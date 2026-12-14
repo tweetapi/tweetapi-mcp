@@ -38,7 +38,9 @@ const DEFAULT_API_BASE_URL = "https://api.tweetapi.com";
 const NORMALIZED_PRODUCTION_API_BASE_URL = "https://api.tweetapi.com/";
 const DEFAULT_LIVE_FETCH_TIMEOUT_MS = 15_000;
 const CLIENT_HEADER_VALUE = "hosted-mcp";
-const MAX_RETRY_AFTER_SECONDS = 24 * 60 * 60;
+// The longest wait TweetAPI documents: Retry-After on a monthly API key unit limit runs until the
+// UTC month starts again, at most 31 days. Longer values are capped to it.
+const MAX_RETRY_AFTER_SECONDS = 2_678_400;
 
 export const LIVE_TOOL_NOTICE =
   "Read-only. Needs a TweetAPI API key and makes one TweetAPI request per call, usually costing 1 unit; each result includes a cost estimate.";
@@ -49,7 +51,7 @@ const PAGED_TOOL_NOTICE =
   "Returns one page: to get the next one, call again with cursor set to this result's completeness.nextCursor.";
 
 const ACCOUNT_USAGE_NOTICE =
-  "Free (0 units) read-only check of the TweetAPI API key behind this connection. It counts toward the per-minute request limit. It cannot read other keys or change anything.";
+  "Free (0 units) read-only check of the TweetAPI API key behind this connection. It counts toward the request rate limit. It cannot read other keys or change anything.";
 
 // Fields the MCP server reads itself and never forwards to TweetAPI.
 const MCP_ONLY_FIELDS = new Set(["responseFormat"]);
@@ -66,6 +68,14 @@ const optionalCursor = z
 const searchType = z.enum(["Top", "Latest", "People", "Photos", "Videos"]);
 const tweetSortBy = z.enum(["Relevance", "Recency", "Likes"]);
 const communitySortBy = z.enum(["Relevance", "Recency"]);
+// Profile timelines with x.com's "Sort by". No default here: when it is omitted nothing is sent
+// and TweetAPI uses Recent, so calls without it send the same request as before it existed.
+const profileSortBy = z
+  .enum(["Recent", "MostLiked"])
+  .optional()
+  .describe(
+    "Order of the posts: Recent or MostLiked (X's Sort by: Most liked). Omit it for TweetAPI's default, Recent. Send the same value on every page."
+  );
 const count = z
   .number()
   .int()
@@ -202,7 +212,7 @@ export const LIVE_TOOL_ENDPOINTS: readonly LiveToolEndpoint[] = [
     name: "tweetapi_user_by_ids",
     title: "Get Users By IDs",
     description:
-      "Fetch up to 100 public user profiles in one call by numeric user ID. Missing accounts are listed in completeness.notReturned. Use tweetapi_user_by_usernames when you have usernames.",
+      "Fetch up to 100 accounts in one call by numeric user ID. X sends only each account's name, username, avatar, labels and verification here, so bio, counts, join date, location and website can be empty. For full profiles, use tweetapi_user_by_usernames, or tweetapi_user_by_id for one account. Missing accounts are listed in completeness.notReturned.",
     method: "GET",
     path: "/tw-v2/user/by-ids",
     inputSchema: { userIds: userIdList, responseFormat },
@@ -263,7 +273,7 @@ export const LIVE_TOOL_ENDPOINTS: readonly LiveToolEndpoint[] = [
     name: "tweetapi_user_tweets",
     title: "Get User Tweets",
     description:
-      "Fetch one page of a user's original tweets, without replies. Use tweetapi_user_tweets_and_replies to include replies.",
+      "Fetch one page of a user's tweets, without their replies. When the profile has a pinned post, the first page starts with it (isPinned true). For only the user's own posts, use tweetapi_user_posts; to include replies, tweetapi_user_tweets_and_replies; for the Reposts tab, tweetapi_user_reposts.",
     method: "GET",
     path: "/tw-v2/user/tweets",
     inputSchema: { userId, cursor: optionalCursor, responseFormat },
@@ -273,9 +283,39 @@ export const LIVE_TOOL_ENDPOINTS: readonly LiveToolEndpoint[] = [
     name: "tweetapi_user_tweets_and_replies",
     title: "Get User Tweets And Replies",
     description:
-      "Fetch one page of a user's posts including their replies, as on the Replies tab of their profile. Use tweetapi_user_tweets for original posts without replies.",
+      "Fetch one page of the All view of a user's profile: their posts and their replies, each reply after the posts it answers. Set sortBy to MostLiked for X's Most liked order. When the profile has a pinned post, the first page starts with it. For the Replies tab, use tweetapi_user_replies; for only the user's own posts, tweetapi_user_posts; for tweets without replies, tweetapi_user_tweets.",
     method: "GET",
     path: "/tw-v2/user/tweets-and-replies",
+    inputSchema: { userId, cursor: optionalCursor, sortBy: profileSortBy, responseFormat },
+    compactKind: "tweets",
+  },
+  {
+    name: "tweetapi_user_posts",
+    title: "Get User Posts",
+    description:
+      "Fetch one page of a user's own posts, as their X profile shows when it opens: no reposts and no replies to other accounts, though a thread the user wrote comes back as its first post followed by their replies in it. Set sortBy to MostLiked for X's Most liked order. For replies, use tweetapi_user_tweets_and_replies (the All view) or tweetapi_user_replies (the Replies tab); for reposts, tweetapi_user_reposts; for the Highlights tab, tweetapi_user_highlights.",
+    method: "GET",
+    path: "/tw-v2/user/posts",
+    inputSchema: { userId, cursor: optionalCursor, sortBy: profileSortBy, responseFormat },
+    compactKind: "tweets",
+  },
+  {
+    name: "tweetapi_user_replies",
+    title: "Get User Replies",
+    description:
+      "Fetch one page of a user's Replies tab: each of their replies comes right after the posts it answers, which are usually other accounts' posts. Use each post's author and replyTo to tell them apart. A reply can come without the post it answers; its replyTo.tweetId still names that post for tweetapi_tweet_details. Pages hold about 40 posts. For the All view with Most liked sorting, use tweetapi_user_tweets_and_replies; for only the user's own posts, tweetapi_user_posts.",
+    method: "GET",
+    path: "/tw-v2/user/replies",
+    inputSchema: { userId, cursor: optionalCursor, responseFormat },
+    compactKind: "tweets",
+  },
+  {
+    name: "tweetapi_user_reposts",
+    title: "Get User Reposts",
+    description:
+      "Fetch one page of the posts a user has reposted, as on the Reposts tab of their profile. Each item is the user's repost (type retweet, author is the user) with the original post in retweetedTweet; when X shows the original, the repost's text and counts are the original's. For the accounts that reposted one post, use tweetapi_tweet_retweets; for the user's own posts, tweetapi_user_posts.",
+    method: "GET",
+    path: "/tw-v2/user/reposts",
     inputSchema: { userId, cursor: optionalCursor, responseFormat },
     compactKind: "tweets",
   },
@@ -337,7 +377,7 @@ export const LIVE_TOOL_ENDPOINTS: readonly LiveToolEndpoint[] = [
     name: "tweetapi_user_photos",
     title: "Get User Photos",
     description:
-      "Fetch one page of a user's posts that contain photos, as on the Photos tab of their profile. Videos are a separate feed: use tweetapi_user_videos.",
+      "Fetch one page of a user's posts that contain photos, as on the Photos tab of their profile. X sends only each post's text, counts and media here, and only the author's ID, name and username; pass the post IDs to tweetapi_tweet_details_by_ids for the full posts. Videos are a separate feed: use tweetapi_user_videos.",
     method: "GET",
     path: "/tw-v2/user/photos",
     inputSchema: { userId, cursor: optionalCursor, responseFormat },
@@ -357,10 +397,10 @@ export const LIVE_TOOL_ENDPOINTS: readonly LiveToolEndpoint[] = [
     name: "tweetapi_user_highlights",
     title: "Get User Highlights",
     description:
-      "Fetch one page of the posts a user has added to the Highlights tab of their profile. Highlights are an X Premium feature, so most accounts return an empty page.",
+      "Fetch one page of the posts a user has added to the Highlights tab of their profile. Highlights are an X Premium feature, so most accounts return an empty page. Set sortBy to MostLiked for X's Most liked order. For all of the user's own posts, use tweetapi_user_posts.",
     method: "GET",
     path: "/tw-v2/user/highlights",
-    inputSchema: { userId, cursor: optionalCursor, responseFormat },
+    inputSchema: { userId, cursor: optionalCursor, sortBy: profileSortBy, responseFormat },
     compactKind: "tweets",
   },
   {
@@ -442,7 +482,7 @@ export const LIVE_TOOL_ENDPOINTS: readonly LiveToolEndpoint[] = [
     name: "tweetapi_tweet_details",
     title: "Get Tweet Details",
     description:
-      "Fetch one tweet with full details, its parent tweets when it is a reply, and a page of replies. Accepts a post ID or post link. Use tweetapi_tweet_metrics for counts only, or tweetapi_tweet_details_by_ids for many tweets.",
+      "Fetch one tweet with full details, its parent tweets when it is a reply, and a page of replies. Accepts a post ID or post link. With a cursor only the next page of replies comes back: tweet is null and ancestors is empty. Use tweetapi_tweet_metrics for counts only, or tweetapi_tweet_details_by_ids for many tweets.",
     method: "GET",
     path: "/tw-v2/tweet/details",
     inputSchema: {
@@ -460,7 +500,7 @@ export const LIVE_TOOL_ENDPOINTS: readonly LiveToolEndpoint[] = [
     name: "tweetapi_tweet_metrics",
     title: "Get Tweet Metrics",
     description:
-      "Fetch only the engagement counts (likes, retweets, replies, quotes, bookmarks, views) for one tweet, without the conversation. Accepts a post ID or post link. Use tweetapi_tweet_details for the full tweet.",
+      "Fetch only the engagement counts (likes, retweets, replies, quotes, bookmarks, views) for one tweet, without the conversation. Accepts a post ID or post link. On a repost the counts are the original post's when X shows the original. Use tweetapi_tweet_details for the full tweet.",
     method: "GET",
     path: "/tw-v2/tweet/details",
     inputSchema: { tweetId },
@@ -494,7 +534,7 @@ export const LIVE_TOOL_ENDPOINTS: readonly LiveToolEndpoint[] = [
     name: "tweetapi_tweet_retweets",
     title: "Get Tweet Retweets",
     description:
-      "Fetch one page of the accounts that reposted a post, by post ID or post link. Use tweetapi_tweet_quotes for quote posts.",
+      "Fetch one page of the accounts that reposted a post, by post ID or post link. Use tweetapi_tweet_quotes for quote posts, and tweetapi_user_reposts for the posts one user has reposted.",
     method: "GET",
     path: "/tw-v2/tweet/retweets",
     inputSchema: { tweetId, cursor: optionalCursor, responseFormat },
@@ -623,7 +663,7 @@ export const LIVE_TOOL_ENDPOINTS: readonly LiveToolEndpoint[] = [
     name: "tweetapi_community_media",
     title: "Get Community Media",
     description:
-      "Fetch one page of posts with photos or videos from a community, as on its Media tab, by community ID or community link.",
+      "Fetch one page of posts with photos or videos from a community, as on its Media tab, by community ID or community link. X sends only each post's text, counts and media here, and only the author's ID, name and username; pass the post IDs to tweetapi_tweet_details_by_ids for the full posts.",
     method: "GET",
     path: "/tw-v2/community/media",
     inputSchema: { communityId, cursor: optionalCursor, responseFormat },
@@ -645,7 +685,7 @@ export const LIVE_TOOL_ENDPOINTS: readonly LiveToolEndpoint[] = [
     name: "tweetapi_community_search",
     title: "Search Communities",
     description:
-      "Search X communities by keyword and fetch one page of matches. Pass a result's ID to tweetapi_community_details or tweetapi_community_tweets. Use tweetapi_search for posts and accounts.",
+      "Search X communities by keyword and fetch one page of matches. X usually returns a single page of up to 20 communities with no next cursor. Pass a result's ID to tweetapi_community_details or tweetapi_community_tweets. Use tweetapi_search for posts and accounts.",
     method: "GET",
     path: "/tw-v2/community/search",
     inputSchema: {
@@ -703,7 +743,7 @@ export const LIVE_TOOL_ENDPOINTS: readonly LiveToolEndpoint[] = [
     name: "tweetapi_account_usage",
     title: "Get Account Usage",
     description:
-      "Check the units left on the TweetAPI API key behind this connection: available units, plan allowance, PAYG balance, and the per-minute rate limit. Costs 0 units and counts toward the per-minute limit. Shows only this key; it cannot change anything.",
+      "Check the units left on the TweetAPI API key behind this connection: available units, plan allowance, PAYG balance, the rate limit, and in apiKey any unit or rate limit set on this key in the TweetAPI dashboard. Costs 0 units and counts toward the request rate limit. Shows only this key; it cannot change anything.",
     method: "GET",
     path: "/tw-v2/account/usage",
     inputSchema: {},
@@ -1093,34 +1133,72 @@ async function readUpstreamResponse(response: Response) {
   }
 }
 
-// Retry-After is either delay-seconds or an HTTP date. Returns whole seconds, or undefined.
+// An HTTP date in the preferred format, such as "Wed, 28 Oct 2026 12:00:30 GMT".
+const HTTP_DATE =
+  /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+
+// Retry-After is either a whole number of seconds or an HTTP date. Returns whole seconds, capped
+// at MAX_RETRY_AFTER_SECONDS, or undefined when there is no usable value: a negative or fractional
+// number, other text, or a date that does not exist (such as 31 Feb, or the wrong weekday).
 export function parseRetryAfter(value: string | null, nowMs = Date.now()): number | undefined {
-  if (!value) return undefined;
+  if (value === null) return undefined;
   const trimmed = value.trim();
 
   if (/^\d+$/.test(trimmed)) {
     return Math.min(Number(trimmed), MAX_RETRY_AFTER_SECONDS);
   }
 
+  if (!HTTP_DATE.test(trimmed)) return undefined;
   const date = Date.parse(trimmed);
-  if (Number.isNaN(date)) return undefined;
+  // A real date prints back exactly as it was written; 31 Feb or a wrong weekday does not.
+  if (Number.isNaN(date) || new Date(date).toUTCString() !== trimmed) return undefined;
   return Math.min(Math.max(0, Math.ceil((date - nowMs) / 1000)), MAX_RETRY_AFTER_SECONDS);
 }
 
-type LimitReason = "rate_limited" | "quota_exhausted" | "subscription_inactive" | "unknown";
+type LimitReason =
+  | "rate_limited"
+  | "quota_exhausted"
+  | "subscription_inactive"
+  | "api_key_rate_limited"
+  | "api_key_quota_exhausted"
+  | "unknown";
 
+// The 429 codes TweetAPI documents. API_KEY_* are limits the account owner set on one API key in
+// the TweetAPI dashboard; the others apply to the whole account.
 function limitReason(upstreamCode: string | undefined): LimitReason {
   if (upstreamCode === "RATE_LIMITED") return "rate_limited";
   if (upstreamCode === "QUOTA_EXHAUSTED") return "quota_exhausted";
   if (upstreamCode === "SUBSCRIPTION_INACTIVE") return "subscription_inactive";
+  if (upstreamCode === "API_KEY_RATE_LIMITED") return "api_key_rate_limited";
+  if (upstreamCode === "API_KEY_QUOTA_EXHAUSTED") return "api_key_quota_exhausted";
   return "unknown";
 }
+
+// TweetAPI answers 403 "User is suspended" when X reports the requested account as suspended. That
+// is X's answer about the account, not a problem with the API key behind the connection. Only that
+// whole message matches; a longer one such as "API user is suspended" keeps the API key mapping.
+const SUSPENDED_ACCOUNT_MESSAGE = /^user is suspended\.?$/i;
 
 function mapHttpError(endpoint: LiveToolEndpoint, response: Response, responseBody: unknown) {
   const statusCode = response.status;
   const upstreamCode =
     isRecord(responseBody) && typeof responseBody.code === "string" ? responseBody.code : undefined;
-  const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"));
+  const upstreamMessage =
+    isRecord(responseBody) && typeof responseBody.message === "string"
+      ? responseBody.message
+      : undefined;
+  const suspendedAccount =
+    statusCode === 403 &&
+    upstreamMessage !== undefined &&
+    SUSPENDED_ACCOUNT_MESSAGE.test(upstreamMessage.trim());
+  const retryAfterHeader = response.headers.get("retry-after");
+  const retryAfterSeconds = parseRetryAfter(retryAfterHeader);
+  const retryAfter: RetryAfter =
+    retryAfterSeconds !== undefined
+      ? { kind: "seconds", seconds: retryAfterSeconds }
+      : retryAfterHeader === null
+        ? { kind: "absent" }
+        : { kind: "unusable" };
   const code =
     statusCode === 401
       ? "TWEETAPI_AUTH_FAILED"
@@ -1133,10 +1211,16 @@ function mapHttpError(endpoint: LiveToolEndpoint, response: Response, responseBo
             : `TWEETAPI_HTTP_${statusCode}`;
   const reason = statusCode === 429 ? limitReason(upstreamCode) : undefined;
   const retryable =
-    statusCode >= 500 || reason === "rate_limited" || (statusCode === 429 && reason === "unknown");
+    statusCode >= 500 ||
+    reason === "rate_limited" ||
+    reason === "api_key_rate_limited" ||
+    (statusCode === 429 && reason === "unknown");
 
   const details: Record<string, unknown> = {
-    layer: statusCode === 401 || statusCode === 403 ? "tweetapi_api_key" : "tweetapi_api",
+    layer:
+      (statusCode === 401 || statusCode === 403) && !suspendedAccount
+        ? "tweetapi_api_key"
+        : "tweetapi_api",
     statusCode,
     retryable,
     endpoint: endpointRef(endpoint),
@@ -1148,10 +1232,23 @@ function mapHttpError(endpoint: LiveToolEndpoint, response: Response, responseBo
   if (upstreamCode) details.upstreamCode = upstreamCode;
   if (retryAfterSeconds !== undefined) details.retryAfterSeconds = retryAfterSeconds;
 
-  return jsonError(code, httpErrorMessage(statusCode, reason, retryAfterSeconds), details);
+  return jsonError(
+    code,
+    suspendedAccount
+      ? "X reports this account as suspended, so TweetAPI cannot return its data. This is not a problem with the API key, and TweetAPI does not bill 403 answers."
+      : httpErrorMessage(statusCode, reason, retryAfter),
+    details
+  );
 }
 
-function httpErrorMessage(statusCode: number, reason?: LimitReason, retryAfterSeconds?: number) {
+type RetryAfter = { kind: "seconds"; seconds: number } | { kind: "absent" } | { kind: "unusable" };
+
+function httpErrorMessage(
+  statusCode: number,
+  reason: LimitReason | undefined,
+  retryAfter: RetryAfter
+) {
+  const retryAfterSeconds = retryAfter.kind === "seconds" ? retryAfter.seconds : undefined;
   const usageHint = "tweetapi_account_usage shows the units left (free to call).";
   const wait =
     retryAfterSeconds !== undefined ? ` TweetAPI asked to wait ${retryAfterSeconds}s.` : "";
@@ -1166,7 +1263,21 @@ function httpErrorMessage(statusCode: number, reason?: LimitReason, retryAfterSe
 
   if (statusCode === 429) {
     if (reason === "rate_limited") {
-      return `TweetAPI per-minute rate limit reached. Wait before calling again; the MCP server does not retry.${wait}`;
+      return `TweetAPI rate limit reached: too many requests per second or in progress for this account. Wait before calling again; the MCP server does not retry.${wait}`;
+    }
+    if (reason === "api_key_rate_limited") {
+      return `This API key is over the rate limit set for it in the TweetAPI dashboard. Wait before calling again; the MCP server does not retry.${wait}`;
+    }
+    if (reason === "api_key_quota_exhausted") {
+      const keyHint = "tweetapi_account_usage shows this key's limit in apiKey (free to call).";
+      // TweetAPI sends Retry-After for a daily or monthly key limit and none for a limit in total.
+      if (retryAfter.kind === "seconds") {
+        return `This API key has used the units set for it for the current UTC day or month. The limit starts again in ${retryAfter.seconds}s; calling sooner will not help. To continue now, raise the key's limit in the TweetAPI dashboard. ${keyHint}`;
+      }
+      if (retryAfter.kind === "absent") {
+        return `This API key has used the units set for it in total, so waiting will not help. Raise or remove the key's limit in the TweetAPI dashboard. ${keyHint}`;
+      }
+      return "This API key has used the units set for it. TweetAPI's Retry-After could not be read, so the MCP server cannot say whether or when the limit starts again. tweetapi_account_usage shows this key's limit, its period and when it resets, in apiKey (free to call).";
     }
     if (reason === "quota_exhausted") {
       return `TweetAPI units are used up for this API key. Waiting will not help: top up PAYG or change plan. ${usageHint}`;
@@ -1277,6 +1388,7 @@ function summarizeAuthor(value: unknown) {
     verified: pickBooleanOrNull(value, "verified"),
     isBlueVerified: pickBooleanOrNull(value, "isBlueVerified"),
     verifiedType: pickString(value, "verifiedType"),
+    verificationType: pickString(value, "verificationType"),
   };
 }
 
