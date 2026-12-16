@@ -31,7 +31,7 @@ claude mcp add --transport http --scope user tweetapi https://mcp.tweetapi.com/m
 claude mcp login tweetapi
 ```
 
-Cursor (`~/.cursor/mcp.json`):
+Grok Build desktop app (`~/.cursor/mcp.json`):
 
 ```json
 {
@@ -41,6 +41,12 @@ Cursor (`~/.cursor/mcp.json`):
     }
   }
 }
+```
+
+Grok Build terminal (sign-in opens in the browser on first use):
+
+```bash
+grok mcp add --transport http tweetapi https://mcp.tweetapi.com/mcp
 ```
 
 The hosted server uses Streamable HTTP and OAuth. More setup notes are in the
