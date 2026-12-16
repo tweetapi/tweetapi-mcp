@@ -26,13 +26,13 @@ behavior, or how a given client renders results.
 Only the checks under [Recorded Checks](#recorded-checks) have been run against the hosted server.
 Do not claim a client works until its row is checked.
 
-| Client                     | Setup source                                        | Status for this release |
-| -------------------------- | --------------------------------------------------- | ----------------------- |
-| Claude Code                | `claude mcp add` + `claude mcp login` (public docs) | Partly checked on 0.3.0 |
-| Codex CLI                  | `codex mcp add` + `codex mcp login` (public docs)   | Not re-verified         |
-| Cursor                     | `~/.cursor/mcp.json` (public docs)                  | Not re-verified         |
-| Claude.ai / Claude Desktop | Custom connector with the server URL                | Never verified          |
-| ChatGPT                    | Connector / developer mode                          | Never verified          |
+| Client                       | Setup source                                                          | Status for this release |
+| ---------------------------- | --------------------------------------------------------------------- | ----------------------- |
+| Claude Code                  | `claude mcp add` + `claude mcp login` (public docs)                   | Partly checked on 0.3.0 |
+| Codex CLI                    | `codex mcp add` + `codex mcp login` (public docs)                     | Not re-verified         |
+| Grok Build (formerly Cursor) | Desktop: `~/.cursor/mcp.json`; terminal: `grok mcp add` (public docs) | Not re-verified         |
+| Claude.ai / Claude Desktop   | Custom connector with the server URL                                  | Never verified          |
+| ChatGPT                      | Connector / developer mode                                            | Never verified          |
 
 ## Manual Check For Each Client
 
