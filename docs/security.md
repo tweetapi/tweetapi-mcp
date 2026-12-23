@@ -33,16 +33,11 @@ implement account linking, billing changes, or usage-management tools. The one a
 current grant. It takes no inputs, so it cannot name another key or user.
 
 Hosted MCP rejects missing, expired, wrong-audience, or wrong-scope bearer tokens before any tool is
-listed or called. The Node service rate limits `/mcp` requests per client and applies a stricter
-limiter to missing or invalid auth. Clients are bucketed by the `CF-Connecting-IP` header that
-Cloudflare sets (`MCP_CLIENT_IP_HEADER`), falling back to the socket address. The header is used
-only for rate-limit buckets, never for auth. A request that bypasses the edge can spoof it, which
-only spreads its traffic across buckets. A global limiter (`MCP_GLOBAL_RATE_LIMIT_PER_MINUTE`) caps
-total traffic from requests whose token passes the local signature, expiry, issuer, audience, and
-scope checks. It is checked before the dashboard grant lookup, and requests without a valid token do
-not count toward it, so they cannot use it up and lock out customers. The number of tracked clients
-is bounded. The app does not trust `X-Forwarded-For`, and the fronting proxy or edge provider should
-still enforce real per-client IP throttling.
+listed or called. The Node service limits `/mcp` requests per client and per account, and applies a
+stricter limiter to missing or invalid auth. The client address header (`MCP_CLIENT_IP_HEADER`) is
+used only for request limits, never for sign-in, and `X-Forwarded-For` is not trusted. Set a rate
+limit at the edge or fronting proxy as well. The optional settings are listed in
+[deployment.md](deployment.md#environment).
 
 Raw TweetAPI API keys are rejected as hosted MCP bearer tokens. Hosted clients must use
 dashboard-issued MCP OAuth tokens.

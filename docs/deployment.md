@@ -23,9 +23,6 @@ PORT=3100
 TWEETAPI_API_BASE_URL=https://api.tweetapi.com
 MCP_ALLOWED_HOSTS=mcp.tweetapi.com
 MCP_MAX_BODY_BYTES=1048576
-MCP_RATE_LIMIT_PER_MINUTE=300
-MCP_INVALID_AUTH_RATE_LIMIT_PER_MINUTE=30
-MCP_GLOBAL_RATE_LIMIT_PER_MINUTE=3000
 MCP_CLIENT_IP_HEADER=cf-connecting-ip
 MCP_AUTH_ISSUER=https://tweetapi.com
 MCP_RESOURCE=https://mcp.tweetapi.com/mcp
@@ -38,6 +35,16 @@ MCP_DOCS_FETCH_TIMEOUT_MS=8000
 ```
 
 Use placeholder values only in docs and examples. Do not put production API keys in this repo.
+
+These request limits are optional. Each has a safe default, used when the setting is missing or
+empty:
+
+- `MCP_RATE_LIMIT_PER_MINUTE`: requests per client.
+- `MCP_INVALID_AUTH_RATE_LIMIT_PER_MINUTE`: requests per client with missing or invalid auth.
+- `MCP_ACCOUNT_RATE_LIMIT_PER_MINUTE`: requests per account, across all its connections.
+- `MCP_ACCOUNT_RESERVED_REQUESTS_PER_MINUTE`: requests an account can still make when the shared
+  limit is reached. The account limit always applies first, so keep this value below it.
+- `MCP_GLOBAL_RATE_LIMIT_PER_MINUTE`: the shared limit for signed-in requests from all accounts.
 
 ## Container Deployment
 
@@ -66,17 +73,14 @@ termination, so the redirect belongs at the proxy/edge layer.
 The MCP service validates Host headers against `MCP_ALLOWED_HOSTS`, so include the public hostname
 used by the reverse proxy.
 
-The Node service does not trust `X-Forwarded-For` for app-level rate limiting. The per-client limits
-(`MCP_RATE_LIMIT_PER_MINUTE` and `MCP_INVALID_AUTH_RATE_LIMIT_PER_MINUTE`) are bucketed by
-`MCP_CLIENT_IP_HEADER`, which defaults to `cf-connecting-ip`, the header Cloudflare sets. Without
-that header every request would share the proxy's socket address and one busy client could block
-everyone. Set it to `none` when the service is not behind Cloudflare.
-`MCP_GLOBAL_RATE_LIMIT_PER_MINUTE` caps total signed-in traffic across all clients. Requests without
-a valid token do not count toward it.
+The Node service limits requests per client and per account. `MCP_CLIENT_IP_HEADER` names the header
+with the client address and defaults to `cf-connecting-ip`, which Cloudflare sets. Set it to `none`
+when the service is not behind Cloudflare. The header is used only for request limits, never for
+sign-in, and the service does not trust `X-Forwarded-For`. Only your own proxy should be able to set
+the header named in `MCP_CLIENT_IP_HEADER`.
 
-Also add a per-IP rate-limiting rule for `/mcp` at the edge, and make sure the proxy overwrites or
-strips any incoming `X-Forwarded-For` header before proxying to this service. The in-process limiter
-is a last-resort protection layer for `/mcp`.
+Also set a rate limit for `/mcp` at the edge, and make sure the proxy overwrites or strips any
+incoming `X-Forwarded-For` header before proxying to this service.
 
 In production, `TWEETAPI_API_BASE_URL` must be exactly `https://api.tweetapi.com`. Staging and local
 tests may override it only outside `NODE_ENV=production`.

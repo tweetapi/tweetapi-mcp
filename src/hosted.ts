@@ -27,6 +27,8 @@ const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 export const MAX_REQUEST_ELEMENTS = 2_000;
 const DEFAULT_RATE_LIMIT = 300;
 const DEFAULT_INVALID_AUTH_RATE_LIMIT = 30;
+const DEFAULT_ACCOUNT_RATE_LIMIT = 600;
+const DEFAULT_ACCOUNT_RESERVED_REQUESTS = 100;
 const DEFAULT_GLOBAL_RATE_LIMIT = 3000;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
 const DEFAULT_CLIENT_IP_HEADER = "cf-connecting-ip";
@@ -53,6 +55,8 @@ export type HostedMcpServerOptions = {
   maxBodyBytes?: number;
   rateLimit?: number;
   invalidAuthRateLimit?: number;
+  accountRateLimit?: number;
+  accountReservedRequests?: number;
   globalRateLimit?: number;
   rateLimitWindowMs?: number;
   clientIpHeader?: string | null;
@@ -102,6 +106,15 @@ export function createHostedMcpRequestHandler(options: HostedMcpServerOptions = 
       "MCP_INVALID_AUTH_RATE_LIMIT_PER_MINUTE",
       DEFAULT_INVALID_AUTH_RATE_LIMIT
     );
+  const accountRateLimit =
+    options.accountRateLimit ??
+    readPositiveIntegerEnv("MCP_ACCOUNT_RATE_LIMIT_PER_MINUTE", DEFAULT_ACCOUNT_RATE_LIMIT);
+  const accountReservedRequests =
+    options.accountReservedRequests ??
+    readPositiveIntegerEnv(
+      "MCP_ACCOUNT_RESERVED_REQUESTS_PER_MINUTE",
+      DEFAULT_ACCOUNT_RESERVED_REQUESTS
+    );
   const globalRateLimit =
     options.globalRateLimit ??
     readPositiveIntegerEnv("MCP_GLOBAL_RATE_LIMIT_PER_MINUTE", DEFAULT_GLOBAL_RATE_LIMIT);
@@ -110,9 +123,18 @@ export function createHostedMcpRequestHandler(options: HostedMcpServerOptions = 
     options.clientIpHeader !== undefined
       ? normalizeClientIpHeader(options.clientIpHeader)
       : normalizeClientIpHeader(process.env.MCP_CLIENT_IP_HEADER ?? DEFAULT_CLIENT_IP_HEADER);
-  const requestLimiter = createFixedWindowRateLimiter(rateLimit, rateLimitWindowMs);
-  const invalidAuthLimiter = createFixedWindowRateLimiter(invalidAuthRateLimit, rateLimitWindowMs);
-  const globalLimiter = createFixedWindowRateLimiter(globalRateLimit, rateLimitWindowMs);
+  const requestLimiter = createFixedWindowRateLimiter(rateLimit, rateLimitWindowMs, "drop-oldest");
+  const invalidAuthLimiter = createFixedWindowRateLimiter(
+    invalidAuthRateLimit,
+    rateLimitWindowMs,
+    "drop-oldest"
+  );
+  const accountLimiter = createFixedWindowRateLimiter(
+    accountRateLimit,
+    rateLimitWindowMs,
+    "refuse"
+  );
+  const globalLimiter = createFixedWindowRateLimiter(globalRateLimit, rateLimitWindowMs, "refuse");
   const apiBaseUrl = resolveTweetApiBaseUrl(
     options.apiBaseUrl ?? process.env.TWEETAPI_API_BASE_URL
   );
@@ -169,26 +191,44 @@ export function createHostedMcpRequestHandler(options: HostedMcpServerOptions = 
       return;
     }
 
-    const clientIp = getClientIp(req, clientIpHeader);
-    if (!requestLimiter.allow(clientIp)) {
+    const client = clientRateLimitKey(getClientIp(req, clientIpHeader));
+    if (!requestLimiter.allow(client)) {
       sendJsonRpcError(res, 429, -32000, "Too many MCP requests.");
       return;
     }
 
-    // Only requests with a token the dashboard signed count toward the global cap, so traffic from
-    // people without an account cannot fill it and lock out customers. The cap is checked before
-    // the grant lookup, so it still limits calls to the dashboard.
+    // The account and shared limits count only requests with a token the dashboard signed, and both
+    // are checked before the grant lookup. The account is the token's subject, so all connections
+    // of one account share one limit.
     const verified = verifyMcpAuthorization(req.headers.authorization, authConfig);
-    if (verified.status === "verified" && !globalLimiter.allow(GLOBAL_RATE_LIMIT_KEY)) {
-      sendJsonRpcError(res, 429, -32000, "The MCP service is busy. Try again shortly.");
-      return;
+    if (verified.status === "verified") {
+      const account = accountLimiter.hit(verified.claims.subject);
+      if (account.firstOverLimit) {
+        console.log(`[mcp] rate-limited grant=${logSafe(verified.claims.grantId)} limit=account`);
+      }
+      if (!account.allowed) {
+        sendJsonRpcError(res, 429, -32000, "Too many MCP requests.");
+        return;
+      }
+
+      // Once the shared limit is reached, an account is still served up to its reserved requests.
+      // The account limit is checked first, so a reserve above it has no extra effect.
+      const shared = globalLimiter.hit(GLOBAL_RATE_LIMIT_KEY);
+      if (shared.firstOverLimit) {
+        // No grant here: the request that reaches the shared limit can come from any account.
+        console.log("[mcp] rate-limited limit=shared");
+      }
+      if (!shared.allowed && account.count > accountReservedRequests) {
+        sendJsonRpcError(res, 429, -32000, "The MCP service is busy. Try again shortly.");
+        return;
+      }
     }
 
     const auth =
       verified.status === "verified"
         ? await resolveVerifiedMcpAuthorization(verified, authConfig)
         : verified;
-    if (auth.status !== "valid" && !invalidAuthLimiter.allow(clientIp)) {
+    if (auth.status !== "valid" && !invalidAuthLimiter.allow(client)) {
       sendJsonRpcError(res, 429, -32000, "Too many MCP requests with missing or invalid auth.");
       return;
     }
@@ -218,7 +258,7 @@ export function createHostedMcpRequestHandler(options: HostedMcpServerOptions = 
         // One line per authenticated initialize request, so a client's checks show up even when
         // they pass. It's logged before the MCP handshake runs.
         console.log(
-          `[mcp] initialize grant=${auth.grantId} client="${initializingClient}" ua="${userAgent(req)}"`
+          `[mcp] initialize grant=${logSafe(auth.grantId)} client="${initializingClient}" ua="${userAgent(req)}"`
         );
       }
       mcpServer = createTweetApiMcpServer({
@@ -405,7 +445,7 @@ function sendMcpAuthFailure(
       `status=${failure.status}`,
       `http_status=${failure.httpStatus}`,
       failure.error ? `error=${failure.error}` : undefined,
-      failure.grantId ? `grant=${failure.grantId}` : undefined,
+      failure.grantId ? `grant=${logSafe(failure.grantId)}` : undefined,
       `ua="${userAgent(req)}"`,
       `reason=${failure.reason}`,
     ]
@@ -526,10 +566,8 @@ function normalizeClientIpHeader(value: string | null): string | null {
   return header;
 }
 
-// The client IP header is only used to bucket rate limits, never for auth. Behind Cloudflare,
-// `CF-Connecting-IP` is set by the edge; a request that bypasses the edge can spoof it to spread
-// its traffic across buckets. The global limiter still caps signed-in traffic, but traffic without
-// a valid token is only limited per bucket, so real per-client limits belong at the edge.
+// The client address is used only for request limits, never for sign-in. `X-Forwarded-For` is not
+// trusted. An edge limit should be set in front of this server.
 export function getClientIp(req: IncomingMessage, clientIpHeader: string | null): string {
   if (clientIpHeader) {
     const raw = req.headers[clientIpHeader];
@@ -542,41 +580,111 @@ export function getClientIp(req: IncomingMessage, clientIpHeader: string | null)
   return req.socket.remoteAddress ?? "unknown";
 }
 
+// The client a request limit counts: an IPv4 address, or the /64 network of an IPv6 address. An IPv4
+// address written as IPv6 counts as that IPv4 address.
+function clientRateLimitKey(address: string): string {
+  if (isIP(address) !== 6) {
+    return address;
+  }
+
+  let hostname: string;
+  try {
+    // A URL has one spelling per IPv6 address: lower case, shortest form, no dotted part. It takes
+    // no zone ID.
+    hostname = new URL(`http://[${address.split("%")[0]}]`).hostname.slice(1, -1);
+  } catch {
+    return address;
+  }
+
+  const ipv4 = /^::ffff:([0-9a-f]+):([0-9a-f]+)$/u.exec(hostname);
+  if (ipv4) {
+    return ipv4
+      .slice(1)
+      .map((group) => parseInt(group, 16))
+      .map((group) => `${group >> 8}.${group & 255}`)
+      .join(".");
+  }
+
+  const [start = [], end = []] = hostname
+    .split("::")
+    .map((part) => part.split(":").filter(Boolean));
+  const zeros = Array<string>(8 - start.length - end.length).fill("0");
+  return `${[...start, ...zeros, ...end].slice(0, 4).join(":")}::/64`;
+}
+
+type RateLimitHit = {
+  allowed: boolean;
+  // Requests from this key in its current window, this one included. 0 when the key isn't tracked.
+  count: number;
+  // True for one request per key and window: the first one over the limit.
+  firstOverLimit: boolean;
+};
+
+// What a limiter does with a new key when it already tracks `maxKeys` keys in open windows: refuse
+// it, or drop the key whose window started longest ago and track the new one.
+type WhenFull = "refuse" | "drop-oldest";
+
 export function createFixedWindowRateLimiter(
   limit: number,
   windowMs: number,
+  whenFull: WhenFull,
   maxKeys = MAX_RATE_LIMIT_KEYS
 ) {
+  // In the order the windows started, so the first key is always the oldest.
   const buckets = new Map<string, { count: number; resetAt: number }>();
+  // Kept between calls: a new iterator would first step over the slots of all recently deleted keys.
+  let oldestKeys: Iterator<string> | undefined;
 
-  return {
-    allow(key: string) {
-      if (limit <= 0) {
-        return false;
-      }
+  function hit(key: string): RateLimitHit {
+    if (limit <= 0) {
+      return { allowed: false, count: 0, firstOverLimit: false };
+    }
 
-      const now = Date.now();
-      const current = buckets.get(key);
+    const now = Date.now();
+    const current = buckets.get(key);
 
-      if (!current || current.resetAt <= now) {
-        if (!current && buckets.size >= maxKeys) {
+    if (!current || current.resetAt <= now) {
+      if (current) {
+        // Deleting the key first moves it to the end. The iterator is let go because one that isn't
+        // advanced keeps old copies of the Map in memory.
+        buckets.delete(key);
+        oldestKeys = undefined;
+      } else if (buckets.size >= maxKeys) {
+        if (whenFull === "drop-oldest") {
+          oldestKeys ??= buckets.keys();
+          const oldest = oldestKeys.next();
+          if (!oldest.done) {
+            buckets.delete(oldest.value);
+          }
+        } else {
           for (const [bucketKey, bucket] of buckets) {
             if (bucket.resetAt <= now) {
               buckets.delete(bucketKey);
             }
           }
-
-          if (buckets.size >= maxKeys) {
-            return false;
-          }
         }
 
-        buckets.set(key, { count: 1, resetAt: now + windowMs });
-        return true;
+        if (buckets.size >= maxKeys) {
+          return { allowed: false, count: 0, firstOverLimit: false };
+        }
       }
 
-      current.count += 1;
-      return current.count <= limit;
+      buckets.set(key, { count: 1, resetAt: now + windowMs });
+      return { allowed: true, count: 1, firstOverLimit: false };
+    }
+
+    current.count += 1;
+    return {
+      allowed: current.count <= limit,
+      count: current.count,
+      firstOverLimit: current.count === limit + 1,
+    };
+  }
+
+  return {
+    hit,
+    allow(key: string) {
+      return hit(key).allowed;
     },
   };
 }
