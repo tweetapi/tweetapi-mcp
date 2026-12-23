@@ -1,5 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -7,6 +8,7 @@ import { DOCS_SOURCES, TweetApiDocsService } from "./docs.js";
 import {
   createFixedWindowRateLimiter,
   createHostedMcpHttpServer,
+  createHostedMcpRequestHandler,
   GLAMA_OWNERSHIP_PATH,
   MAX_REQUEST_ELEMENTS,
   parseAllowedHosts,
@@ -148,6 +150,71 @@ function protectedOptions(options: Parameters<typeof createHostedMcpHttpServer>[
   };
 }
 
+// Headers for a signed-in request: which account, through which grant, from which address.
+function accountHeaders(account: string, address = "198.51.100.1", grantId = `grant_${account}`) {
+  return {
+    ...authHeaders(makeAccessToken({ sub: account, grant_id: grantId })),
+    "CF-Connecting-IP": address,
+  };
+}
+
+function rpcErrorMessage(result: { text: string }) {
+  return (JSON.parse(result.text) as { error?: { message?: string } }).error?.message;
+}
+
+// Sends signed-in GET requests, which skip the MCP handshake: 405 means served, 429 refused.
+async function countServed(url: URL, headers: Record<string, string>, total: number) {
+  let served = 0;
+  for (let sent = 0; sent < total; sent += 50) {
+    const batch = Array.from({ length: Math.min(50, total - sent) }, async () => {
+      const result = await fetch(url, { headers });
+      await result.text();
+      return result.status;
+    });
+    for (const status of await Promise.all(batch)) {
+      expect([405, 429]).toContain(status);
+      served += status === 405 ? 1 : 0;
+    }
+  }
+  return served;
+}
+
+// Sends GET requests straight to the request handler, for tests that need thousands of clients or a
+// chosen socket address. Without a token, 401 means served.
+function directSender(options: Parameters<typeof createHostedMcpHttpServer>[0]) {
+  const handler = createHostedMcpRequestHandler({
+    allowedHosts: ["localhost"],
+    ...protectedOptions({
+      authFetch: async () => Response.json({ apiKey: TEST_RESOLVED_API_KEY }),
+      accountRateLimit: 100_000,
+      globalRateLimit: 100_000,
+      ...options,
+    }),
+  });
+
+  return async (
+    address: string | undefined,
+    headers: Record<string, string> = {},
+    socketAddress: string | undefined = "127.0.0.1"
+  ) => {
+    let status = 0;
+    const req = {
+      url: "/mcp",
+      method: "GET",
+      headers: { host: "localhost", "cf-connecting-ip": address, ...headers },
+      socket: { remoteAddress: socketAddress },
+    };
+    const res = {
+      writeHead: (statusCode: number) => {
+        status = statusCode;
+      },
+      end: () => undefined,
+    };
+    await handler(req as unknown as IncomingMessage, res as unknown as ServerResponse);
+    return status;
+  };
+}
+
 function parseMcpResponseText(text: string) {
   if (!text.startsWith("event:")) {
     return JSON.parse(text) as {
@@ -168,6 +235,7 @@ function parseMcpResponseText(text: string) {
 describe("hosted MCP HTTP server", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.useRealTimers();
   });
 
   it("parses allowed hosts with production-safe defaults", () => {
@@ -347,7 +415,7 @@ describe("hosted MCP HTTP server", () => {
     }
   });
 
-  it("keys request limits on CF-Connecting-IP so one client cannot block others", async () => {
+  it("counts requests per client address from CF-Connecting-IP", async () => {
     const app = await listen(
       protectedOptions({
         rateLimit: 1,
@@ -427,6 +495,7 @@ describe("hosted MCP HTTP server", () => {
       protectedOptions({
         rateLimit: 10,
         invalidAuthRateLimit: 10,
+        accountReservedRequests: 1,
         globalRateLimit: 1,
       })
     );
@@ -460,13 +529,15 @@ describe("hosted MCP HTTP server", () => {
     ["a wrong audience", () => authHeaders(makeAccessToken({ aud: "https://other.example/mcp" }))],
     ["a missing scope", () => authHeaders(makeAccessToken({ scope: "offline_access" }))],
   ])(
-    "does not let a request with %s use up the global limiter",
+    "does not count a request with %s toward the account or shared limit",
     async (_label, strangerHeaders) => {
       const authFetch = createGrantResolver();
       const app = await listen(
         protectedOptions({
           rateLimit: 10,
           invalidAuthRateLimit: 10,
+          accountRateLimit: 1,
+          accountReservedRequests: 0,
           globalRateLimit: 1,
           authFetch,
         })
@@ -497,6 +568,7 @@ describe("hosted MCP HTTP server", () => {
       protectedOptions({
         rateLimit: 10,
         invalidAuthRateLimit: 10,
+        accountReservedRequests: 1,
         globalRateLimit: 1,
         authFetch,
       })
@@ -520,8 +592,282 @@ describe("hosted MCP HTTP server", () => {
     }
   });
 
+  it("limits one account across addresses and grants while another account is served", async () => {
+    const app = await listen(protectedOptions({ rateLimit: 10, accountRateLimit: 2 }));
+
+    try {
+      const first = await postMcp(app.url, accountHeaders("user_1", "198.51.100.1", "grant_1"));
+      const second = await postMcp(app.url, accountHeaders("user_1", "198.51.100.2", "grant_2"));
+      const third = await postMcp(app.url, accountHeaders("user_1", "198.51.100.3", "grant_1"));
+      const fourth = await postMcp(app.url, accountHeaders("user_1", "198.51.100.4", "grant_2"));
+      const other = await postMcp(app.url, accountHeaders("user_2", "198.51.100.5", "grant_3"));
+
+      expect([first.status, second.status]).toEqual([200, 200]);
+      expect([third.status, fourth.status]).toEqual([429, 429]);
+      expect(other.status).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("answers an account over its limit exactly like a client over its limit", async () => {
+    const perClient = await listen(protectedOptions({ rateLimit: 1 }));
+    const perAccount = await listen(protectedOptions({ rateLimit: 10, accountRateLimit: 1 }));
+
+    try {
+      await postMcp(perClient.url, accountHeaders("user_1"));
+      await postMcp(perAccount.url, accountHeaders("user_1"));
+      const clientRefusal = await postMcp(perClient.url, accountHeaders("user_1"));
+      const accountRefusal = await postMcp(perAccount.url, accountHeaders("user_1"));
+
+      expect(accountRefusal.status).toBe(429);
+      expect(JSON.parse(accountRefusal.text)).toEqual({
+        jsonrpc: "2.0",
+        error: { code: -32000, message: "Too many MCP requests." },
+        id: null,
+      });
+      expect(clientRefusal.status).toBe(accountRefusal.status);
+      expect(clientRefusal.text).toBe(accountRefusal.text);
+      expect([...clientRefusal.headers.keys()]).toEqual([...accountRefusal.headers.keys()]);
+    } finally {
+      await perClient.close();
+      await perAccount.close();
+    }
+  });
+
+  it("keeps requests over the account limit out of the shared limit and the grant lookup", async () => {
+    const authFetch = createGrantResolver();
+    const app = await listen(
+      protectedOptions({
+        rateLimit: 10,
+        accountRateLimit: 1,
+        accountReservedRequests: 0,
+        globalRateLimit: 2,
+        authFetch,
+      })
+    );
+
+    try {
+      const statuses: number[] = [];
+      for (let request = 0; request < 5; request += 1) {
+        statuses.push((await postMcp(app.url, accountHeaders("user_1"))).status);
+      }
+      const other = await postMcp(app.url, accountHeaders("user_2", "198.51.100.2"));
+
+      expect(statuses).toEqual([200, 429, 429, 429, 429]);
+      expect(other.status).toBe(200);
+      expect(authFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("still serves an account within its reserve when the shared limit is reached", async () => {
+    const authFetch = createGrantResolver();
+    const app = await listen(
+      protectedOptions({
+        rateLimit: 20,
+        accountRateLimit: 10,
+        accountReservedRequests: 2,
+        globalRateLimit: 6,
+        authFetch,
+      })
+    );
+
+    try {
+      for (const account of ["busy_1", "busy_2", "busy_1", "busy_2", "busy_1", "busy_2"]) {
+        expect((await postMcp(app.url, accountHeaders(account))).status).toBe(200);
+      }
+
+      const busy = await postMcp(app.url, accountHeaders("busy_1"));
+      const quiet = [
+        await postMcp(app.url, accountHeaders("quiet", "198.51.100.2")),
+        await postMcp(app.url, accountHeaders("quiet", "198.51.100.2")),
+        await postMcp(app.url, accountHeaders("quiet", "198.51.100.2")),
+      ];
+
+      expect(busy.status).toBe(429);
+      expect(rpcErrorMessage(busy)).toBe("The MCP service is busy. Try again shortly.");
+      expect(quiet.map((result) => result.status)).toEqual([200, 200, 429]);
+      expect(rpcErrorMessage(quiet[2]!)).toBe("The MCP service is busy. Try again shortly.");
+      expect(authFetch).toHaveBeenCalledTimes(8);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("applies the account limit first when the reserve is higher", async () => {
+    const app = await listen(
+      protectedOptions({
+        rateLimit: 10,
+        accountRateLimit: 2,
+        accountReservedRequests: 5,
+        globalRateLimit: 1,
+      })
+    );
+
+    try {
+      const results = [
+        await postMcp(app.url, accountHeaders("user_1")),
+        await postMcp(app.url, accountHeaders("user_1")),
+        await postMcp(app.url, accountHeaders("user_1")),
+      ];
+
+      expect(results.map((result) => result.status)).toEqual([200, 200, 429]);
+      expect(rpcErrorMessage(results[2]!)).toBe("Too many MCP requests.");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("does not count a badly signed token toward the account it names", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const app = await listen(
+      protectedOptions({
+        rateLimit: 10,
+        invalidAuthRateLimit: 10,
+        accountRateLimit: 2,
+        accountReservedRequests: 0,
+        globalRateLimit: 2,
+      })
+    );
+    const unsigned = makeAccessToken({ sub: "user_1" }, "a-different-secret");
+
+    try {
+      for (let request = 0; request < 4; request += 1) {
+        expect((await postMcp(app.url, authHeaders(unsigned))).status).toBe(401);
+      }
+      const results = [
+        await postMcp(app.url, accountHeaders("user_1")),
+        await postMcp(app.url, accountHeaders("user_1")),
+        await postMcp(app.url, accountHeaders("user_1")),
+      ];
+
+      expect(results.map((result) => result.status)).toEqual([200, 200, 429]);
+      expect(rpcErrorMessage(results[2]!)).toBe("Too many MCP requests.");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("serves an account again once its window is over", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const app = await listen(protectedOptions({ rateLimit: 10, accountRateLimit: 1 }));
+
+    try {
+      expect((await postMcp(app.url, accountHeaders("user_1"))).status).toBe(200);
+      vi.setSystemTime(Date.now() + 59_999);
+      expect((await postMcp(app.url, accountHeaders("user_1"))).status).toBe(429);
+      vi.setSystemTime(Date.now() + 1);
+      expect((await postMcp(app.url, accountHeaders("user_1"))).status).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("reads the account limit and the reserve from the environment", async () => {
+    vi.stubEnv("MCP_ACCOUNT_RATE_LIMIT_PER_MINUTE", "3");
+    vi.stubEnv("MCP_ACCOUNT_RESERVED_REQUESTS_PER_MINUTE", "2");
+    const limited = await listen(protectedOptions({ rateLimit: 100 }));
+    const shared = await listen(protectedOptions({ rateLimit: 100, globalRateLimit: 1 }));
+
+    try {
+      expect(await countServed(limited.url, accountHeaders("user_1"), 5)).toBe(3);
+      expect(await countServed(shared.url, accountHeaders("user_1"), 5)).toBe(2);
+    } finally {
+      await limited.close();
+      await shared.close();
+    }
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["empty", ""],
+    ["zero", "0"],
+    ["negative", "-5"],
+    ["non-numeric", "many"],
+  ])("uses the default account limit and reserve when the setting is %s", async (_label, value) => {
+    vi.stubEnv("MCP_ACCOUNT_RATE_LIMIT_PER_MINUTE", value);
+    vi.stubEnv("MCP_ACCOUNT_RESERVED_REQUESTS_PER_MINUTE", value);
+    const limited = await listen(protectedOptions({ rateLimit: 1_000 }));
+    const shared = await listen(protectedOptions({ rateLimit: 1_000, globalRateLimit: 1 }));
+
+    try {
+      expect(await countServed(limited.url, accountHeaders("user_1"), 605)).toBe(600);
+      expect(await countServed(shared.url, accountHeaders("user_1"), 105)).toBe(100);
+    } finally {
+      await limited.close();
+      await shared.close();
+    }
+  });
+
+  it("logs one line per account and window, and one per window for the shared limit", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const app = await listen(
+      protectedOptions({
+        rateLimit: 100,
+        accountRateLimit: 3,
+        accountReservedRequests: 1,
+        globalRateLimit: 4,
+      })
+    );
+    const sent: Array<Record<string, string>> = [];
+    const send = async (account: string, address: string, grantId: string) => {
+      const headers = accountHeaders(account, address, grantId);
+      sent.push(headers);
+      await postMcp(app.url, headers);
+    };
+    const sendAll = async () => {
+      for (let request = 0; request < 6; request += 1) {
+        await send("user_1", `198.51.100.${request}`, `grant_${(request % 2) + 1}`);
+      }
+      for (let request = 0; request < 6; request += 1) {
+        await send("user_2", `203.0.113.${request}`, "grant_3");
+      }
+    };
+    const expected = [
+      "[mcp] rate-limited grant=grant_2 limit=account",
+      "[mcp] rate-limited limit=shared",
+      "[mcp] rate-limited grant=grant_3 limit=account",
+    ];
+
+    try {
+      await sendAll();
+      expect(log.mock.calls.map(([line]) => line)).toEqual(expected);
+
+      vi.setSystemTime(Date.now() + 60_000);
+      await sendAll();
+      const lines = [log, warn, error].flatMap((spy) => spy.mock.calls.map(([line]) => line));
+      expect(lines).toEqual([...expected, ...expected]);
+
+      const output = lines.join("\n");
+      for (const headers of sent) {
+        expect(output).not.toContain(headers.Authorization!.slice("Bearer ".length));
+        expect(output).not.toContain(headers["CF-Connecting-IP"]);
+      }
+      for (const secret of ["user_", "127.0.0.1", "Bearer", TEST_RESOLVED_API_KEY]) {
+        expect(output).not.toContain(secret);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("reports how many requests a rate-limit key made in its window", () => {
+    const limiter = createFixedWindowRateLimiter(2, 60_000, "refuse", 1);
+
+    expect(limiter.hit("a")).toEqual({ allowed: true, count: 1, firstOverLimit: false });
+    expect(limiter.hit("a")).toEqual({ allowed: true, count: 2, firstOverLimit: false });
+    expect(limiter.hit("a")).toEqual({ allowed: false, count: 3, firstOverLimit: true });
+    expect(limiter.hit("a")).toEqual({ allowed: false, count: 4, firstOverLimit: false });
+    expect(limiter.hit("b")).toEqual({ allowed: false, count: 0, firstOverLimit: false });
+  });
+
   it("bounds the number of tracked rate-limit keys and reclaims expired ones", async () => {
-    const limiter = createFixedWindowRateLimiter(5, 20, 2);
+    const limiter = createFixedWindowRateLimiter(5, 20, "refuse", 2);
 
     expect(limiter.allow("a")).toBe(true);
     expect(limiter.allow("b")).toBe(true);
@@ -531,6 +877,179 @@ describe("hosted MCP HTTP server", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
 
     expect(limiter.allow("c")).toBe(true);
+  });
+
+  it("tracks a new key in place of the oldest one when the list is full", () => {
+    const limiter = createFixedWindowRateLimiter(1, 60_000, "drop-oldest", 3);
+
+    for (let key = 0; key < 100; key += 1) {
+      expect(limiter.allow(`key_${key}`)).toBe(true);
+    }
+
+    // With a limit of 1, a refused key is still tracked and a served one was dropped.
+    expect(["key_97", "key_98", "key_99"].map(limiter.allow)).toEqual([false, false, false]);
+    expect(limiter.allow("key_96")).toBe(true);
+    expect(["key_98", "key_99", "key_96"].map(limiter.allow)).toEqual([false, false, false]);
+    expect(limiter.allow("key_97")).toBe(true);
+  });
+
+  it("counts a restarted window as new when it drops the oldest key", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const limiter = createFixedWindowRateLimiter(1, 60_000, "drop-oldest", 3);
+    const allowAt = (offset: number, key: string) => {
+      vi.setSystemTime(start + offset);
+      return limiter.allow(key);
+    };
+
+    expect([allowAt(0, "z"), allowAt(1, "a"), allowAt(2, "b"), allowAt(3, "c")]).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+    // "z" was dropped for "c". "a" starts a new window, so "b" is now the oldest, then "c".
+    expect(allowAt(60_001, "a")).toBe(true);
+    expect(allowAt(60_001, "d")).toBe(true);
+    expect(["a", "c", "d"].map((key) => allowAt(60_001, key))).toEqual([false, false, false]);
+    expect(allowAt(60_001, "e")).toBe(true);
+    expect(["a", "d", "e"].map((key) => allowAt(60_001, key))).toEqual([false, false, false]);
+  });
+
+  it.each([
+    ["requests", { rateLimit: 1 }, true, 405],
+    ["missing auth", { rateLimit: 10, invalidAuthRateLimit: 1 }, false, 401],
+  ])(
+    "serves a new address when the client list for %s is full",
+    async (_label, options, signedIn, served) => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const send = directSender(options);
+      const headers = signedIn ? { authorization: authHeaders().Authorization } : {};
+      const address = (index: number) => `10.0.${index >> 8}.${index & 255}`;
+
+      for (let index = 0; index < 10_000; index += 1) {
+        expect(await send(address(index), headers)).toBe(served);
+      }
+
+      expect(await send(address(0), headers)).toBe(429);
+      expect(await send("203.0.113.1", headers)).toBe(served);
+      // Only the oldest address made room; the next oldest is still over its limit.
+      expect(await send(address(1), headers)).toBe(429);
+      expect(await send(address(9_999), headers)).toBe(429);
+      expect(await send(address(0), headers)).toBe(served);
+    }
+  );
+
+  it("refuses a new account when the account list is full, until a window is over", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const send = directSender({ rateLimit: 100_000, accountRateLimit: 1 });
+    const sendAs = (account: string) =>
+      send("198.51.100.1", { authorization: accountHeaders(account).Authorization });
+
+    for (let index = 0; index < 10_000; index += 1) {
+      expect(await sendAs(`user_${index}`)).toBe(405);
+    }
+
+    expect(await sendAs("new_user")).toBe(429);
+    expect(await sendAs("user_0")).toBe(429);
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(await sendAs("new_user")).toBe(405);
+  });
+
+  it.each([
+    ["addresses in one /64", "2001:db8:1:2::1", "2001:db8:1:2:ffff:ffff:ffff:ffff"],
+    ["a compressed and a full spelling", "2001:db8::1", "2001:0db8:0000:0000:0000:0000:0000:0001"],
+    ["zeros compressed in two places", "2001:db8:0:2::1", "2001:db8::2:0:0:0:1"],
+    ["lower and upper case", "2001:db8:a:b::1", "2001:DB8:A:B::1"],
+    ["with and without a zone ID", "fe80::1", "fe80::1%eth0"],
+    ["with and without a dotted part", "2001:db8:1:2::1", "2001:db8:1:2:3:4:203.0.113.7"],
+    ["IPv4 and its IPv6 form", "203.0.113.7", "::ffff:203.0.113.7"],
+    ["IPv4 and its IPv6 form in hex", "203.0.113.7", "::FFFF:CB00:7107"],
+    ["IPv4 and its full IPv6 form", "203.0.113.7", "0:0:0:0:0:ffff:203.0.113.7"],
+  ])("counts %s as one client", async (_label, first, second) => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const sendRequest = directSender({ rateLimit: 1 });
+    const sendInvalidAuth = directSender({ rateLimit: 10, invalidAuthRateLimit: 1 });
+
+    expect([await sendRequest(first), await sendRequest(second)]).toEqual([401, 429]);
+    expect([await sendInvalidAuth(first), await sendInvalidAuth(second)]).toEqual([401, 429]);
+  });
+
+  it.each([
+    ["two /64 networks", "2001:db8:1:2::1", "2001:db8:1:3::1"],
+    ["two /64 networks with compressed zeros", "2001:db8::1", "2001:db8:0:1::1"],
+    ["IPv4 neighbours", "203.0.113.7", "203.0.113.8"],
+    ["IPv4 neighbours in IPv6 form", "::ffff:203.0.113.7", "::ffff:203.0.113.8"],
+  ])("counts %s as two clients", async (_label, first, second) => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const sendRequest = directSender({ rateLimit: 1 });
+    const sendInvalidAuth = directSender({ rateLimit: 10, invalidAuthRateLimit: 1 });
+
+    expect([await sendRequest(first), await sendRequest(second)]).toEqual([401, 401]);
+    expect([await sendInvalidAuth(first), await sendInvalidAuth(second)]).toEqual([401, 401]);
+  });
+
+  it.each([
+    "2001:db8::/64",
+    "[2001:db8::1]",
+    "2001:db8::1::2",
+    "2001:db8:1:2:3:4:5:6:7",
+    "::ffff:203.0.113.300",
+    "%eth0",
+    ":",
+    "",
+  ])("counts the socket address when the client address is %j", async (invalid) => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const send = directSender({ rateLimit: 1 });
+
+    expect(await send(invalid, {}, "198.51.100.1")).toBe(401);
+    expect(await send(undefined, {}, "198.51.100.1")).toBe(429);
+    expect(await send(invalid, {}, "198.51.100.2")).toBe(401);
+  });
+
+  it("counts a socket address in IPv6 form as that IPv4 address", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const send = directSender({ rateLimit: 1 });
+
+    expect(await send(undefined, {}, "198.51.100.1")).toBe(401);
+    expect(await send(undefined, {}, "::ffff:198.51.100.1")).toBe(429);
+  });
+
+  it("keeps a grant ID with a line break on one log line", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const app = await listen(protectedOptions({ accountRateLimit: 1 }));
+    const grant_id = "grant_1\n[mcp] second\r\nline";
+    const initialize = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "test", version: "1" },
+      },
+    };
+
+    try {
+      const headers = authHeaders(makeAccessToken({ grant_id }));
+      await postMcp(app.url, headers, initialize);
+      await postMcp(app.url, headers, initialize);
+      await postMcp(app.url, authHeaders(makeAccessToken({ grant_id, exp: 1 })));
+
+      const lines = [...log.mock.calls, ...warn.mock.calls].map(([line]) => String(line));
+      expect(lines).toEqual([
+        expect.stringMatching(/^\[mcp\] initialize grant=grant_1\?\[mcp\] second\?\?line client=/u),
+        "[mcp] rate-limited grant=grant_1?[mcp] second??line limit=account",
+        expect.stringMatching(
+          /^\[mcp-auth\] rejected .* grant=grant_1\?\[mcp\] second\?\?line ua=/u
+        ),
+      ]);
+      expect(lines.join("")).not.toMatch(/[\r\n]/u);
+    } finally {
+      await app.close();
+    }
   });
 
   it("calls docs tools with a dashboard-backed MCP access token", async () => {

@@ -55,9 +55,9 @@ agent-skill repository. Do not duplicate either surface here.
 - The core TweetAPI API remains authoritative for API-key validation, quota, billing, rate limits,
   usage logs, and subscriptions.
 - In production, the upstream base URL must remain exactly `https://api.tweetapi.com`.
-- App-level limiting does not trust `X-Forwarded-For`. It buckets requests by `CF-Connecting-IP`
-  (configurable) only for rate limiting, never for auth, and a global limit caps total traffic. Real
-  per-client IP controls still belong at the trusted proxy or edge.
+- The hosted server limits requests per client and per account. The client address header is used
+  only for these limits, never for sign-in, and `X-Forwarded-For` is not trusted. An edge limit
+  should be set in front.
 
 ## Secrets and Sensitive Data
 
